@@ -8,7 +8,6 @@ A Javascript UCI chess engine.
 - A single file that is easily deployed.
 - Be functionally identical in a Web Worker and Node (or Bun).
 - Must not include any WASM.
-- Any release binaries must embed a JS engine (like V8) and run as JS.
 - Have a straight-forward easy-to-tweak coding style (users like to hack Lozza).
 - Use self-play for the network training data.
 
