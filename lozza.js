@@ -5537,10 +5537,16 @@ function initUci () {
 // can run at once and be stopped and restarted at will. See bin/datagen.sh.
 // Node only.
 //
+// Scores are always written in the same scale, DG_SCORE_SCALE, whatever NET_SCALE is,
+// so that data made at different times can be mixed. NET_SCALE can be changed freely.
+// DG_SCORE_SCALE must never change: it is the scale of all the data so far and has to
+// equal SCALE in the trainer (bin/train.sh checks).
+//
 
-const DG_RESIGN_SCORE = 600;  // cp, white relative
+const DG_SCORE_SCALE  = 400;
+const DG_RESIGN_SCORE = 600;  // in DG_SCORE_SCALE, white relative
 const DG_RESIGN_PLIES = 5;    // consecutive plies at or beyond DG_RESIGN_SCORE
-const DG_DRAW_SCORE   = 5;    // cp, white relative
+const DG_DRAW_SCORE   = 5;    // in DG_SCORE_SCALE, white relative
 const DG_DRAW_PLIES   = 8;    // consecutive plies within DG_DRAW_SCORE
 const DG_DRAW_MINPLY  = 80;   // no draw adjudication before this ply
 const DG_MAX_PLIES    = 500;  // then adjudicate as a draw
@@ -5702,22 +5708,24 @@ function dgPlayGame (cfg, book) {
       break;
     }
 
-    const wScore = (stm === WHITE) ? score : -score;
+    const mate   = Math.abs(score) >= MINMATE;
+    const dScore = mate ? score : Math.round(score * DG_SCORE_SCALE / NET_SCALE);  // mate scores have no scale
+    const wScore = (stm === WHITE) ? dScore : -dScore;
     const noisy  = (move & (MOVE_NOISY_MASK | MOVE_PROMOTE_MASK)) !== 0;
 
-    if (!inCheck && !noisy && rootNumLegal > 1 && Math.abs(score) < MINMATE) {  // forced moves stop at depth 1 so their score is poor
+    if (!inCheck && !noisy && rootNumLegal > 1 && !mate) {  // forced moves stop at depth 1 so their score is poor
       fens.push(formatFen(stm));
       scores.push(wScore);
     }
 
     //{{{  adjudicate
 
-    if (wScore >= MINMATE) {
+    if (mate && wScore > 0) {
       result = '1.0';
       break;
     }
 
-    if (wScore <= -MINMATE) {
+    if (mate && wScore < 0) {
       result = '0.0';
       break;
     }
