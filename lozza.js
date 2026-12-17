@@ -3678,18 +3678,20 @@ function checkTime () {
 let multiPV = 1;
 
 // multipv lines, best first. fixed arrays rather than objects so the search stays easy to transpile.
-// slot MAX_MULTIPV-1 is scratch for the sort, so the most lines is MAX_MULTIPV-1.
+// there is a slot for every root move because temperature needs them all, plus slot MAX_LINES
+// which is scratch for the sort.
 //
 // In an iteration go() searches the lines in turn. rootSearch() skips the moves of the lines
 // already found in this iteration, multiPVMove[0..rootNumExcluded-1], so each line is the best
 // of the remaining moves. rootNumLegal is how many legal moves rootSearch() had left to look at.
 
-const MAX_MULTIPV = 501;
+const MAX_MULTIPV = 10;         // most lines the MultiPV option can ask for
+const MAX_LINES   = MAX_MOVES;  // most lines go() can search
 
-const multiPVMove  = new Uint32Array(MAX_MULTIPV);
-const multiPVScore = new Int32Array(MAX_MULTIPV);
-const multiPVPvLen = new Int32Array(MAX_MULTIPV);
-const multiPVPv    = new Uint32Array(MAX_MULTIPV * MAX_MOVES);
+const multiPVMove  = new Uint32Array(MAX_LINES + 1);
+const multiPVScore = new Int32Array(MAX_LINES + 1);
+const multiPVPvLen = new Int32Array(MAX_LINES + 1);
+const multiPVPv    = new Uint32Array((MAX_LINES + 1) * MAX_MOVES);
 
 let multiPVNum = 0;
 
@@ -3722,7 +3724,7 @@ function multiPVSet (slot, move, score) {
 
 function multiPVSort (n) {
 
-  const scratch = MAX_MULTIPV - 1;
+  const scratch = MAX_LINES;
 
   let i = n - 1;
 
@@ -3846,6 +3848,60 @@ function collectPV(node, move) {
 }
 
 //}}}
+//{{{  temperature
+//
+// With a temperature go() searches every root move as a multipv line and plays one of them at
+// random, weighted by how close its score is to the best: exp((score - best) / temperature).
+// 0 is off, higher is weaker.
+//
+
+const MAX_TEMPERATURE = 1000;
+
+let temperature = 0;  // centipawns
+
+// the lines of the last iteration to finish, so every move was searched to the same depth
+
+const temperatureMove  = new Uint32Array(MAX_LINES);
+const temperatureScore = new Int32Array(MAX_LINES);
+
+let temperatureNum = 0;
+
+function temperatureSave () {
+
+  for (let i=0; i < multiPVNum; i++) {
+    temperatureMove[i]  = multiPVMove[i];
+    temperatureScore[i] = multiPVScore[i];
+  }
+
+  temperatureNum = multiPVNum;
+
+}
+
+function temperaturePick () {
+
+  const best = temperatureScore[0];
+
+  if (Math.abs(best) > MINMATE)
+    return temperatureMove[0];  // mates are played out properly
+
+  let total = 0.0;
+
+  for (let i=0; i < temperatureNum; i++)
+    total += Math.exp((temperatureScore[i] - best) / temperature);
+
+  let r = Math.random() * total;
+
+  for (let i=0; i < temperatureNum; i++) {
+    r -= Math.exp((temperatureScore[i] - best) / temperature);
+    if (r < 0)
+      return temperatureMove[i];
+  }
+
+  return temperatureMove[0];
+
+}
+
+//}}}
 //{{{  go
 //
 // When canYield is set (commands from stdin/onmessage), go() yields to the
@@ -3865,9 +3921,10 @@ async function go (maxPly, canYield) {
   let delta       = 0;
   let depth       = 0;
 
-  const numLines = Math.min(multiPV, MAX_MULTIPV - 1);
+  const numLines = temperature > 0 ? MAX_LINES : multiPV;
 
   multiPVNum      = 0;
+  temperatureNum  = 0;
   rootNumExcluded = 0;
   rootNumLegal    = 0;
 
@@ -3944,7 +4001,8 @@ async function go (maxPly, canYield) {
             statsBestMove  = multiPVMove[0];
             statsBestScore = multiPVScore[0];
 
-            reportMultiPV(depth);
+            if (pvIdx < multiPV)
+              reportMultiPV(depth);
 
           }
 
@@ -3964,6 +4022,9 @@ async function go (maxPly, canYield) {
 
     if (statsTimeOut)
       break;
+
+    if (temperature > 0)
+      temperatureSave();
 
     // soft node limit: stop between iterations once the node count is reached
 
@@ -3998,6 +4059,9 @@ async function go (maxPly, canYield) {
 
   if (numLines > 1 && multiPVNum > 0)
     bestMove = multiPVMove[0];
+
+  if (temperatureNum > 0)
+    bestMove = temperaturePick();
 
   bestMoveStr = formatMove(bestMove);
 
@@ -5044,7 +5108,13 @@ function uciExec (commands, canYield) {
 
         else if (opt == 'multipv') {
 
-          multiPV = Math.max(uciGetInt(tokens, 'value', 1), 1);
+          multiPV = Math.min(Math.max(uciGetInt(tokens, 'value', 1), 1), MAX_MULTIPV);
+
+        }
+
+        else if (opt == 'temperature') {
+
+          temperature = Math.min(Math.max(uciGetInt(tokens, 'value', 0), 0), MAX_TEMPERATURE);
 
         }
 
@@ -5078,7 +5148,8 @@ function uciExec (commands, canYield) {
           uciSend('id name Lozza', BUILD);
         uciSend('id author Colin Jenkins');
         uciSend('option name Hash type spin default', ttDefault, 'min 1 max 1024');
-        uciSend('option name MultiPV type spin default 1 min 1 max 500');
+        uciSend('option name MultiPV type spin default 1 min 1 max', MAX_MULTIPV);
+        uciSend('option name Temperature type spin default 0 min 0 max', MAX_TEMPERATURE);
         uciSend('uciok');
 
         break;

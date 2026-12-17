@@ -52,7 +52,8 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 | `isready` | | UCI | Reply `readyok`. Answered during a search. |
 | `ucinewgame` | `u` | UCI | Clear the transposition table. |
 | `setoption name Hash value <mb>` | `o` | UCI | Transposition table size in MB (default 16, min 1, max 1024). |
-| `setoption name MultiPV value <n>` | `o` | UCI | Number of principal variations to report (default 1, min 1, max 500). |
+| `setoption name MultiPV value <n>` | `o` | UCI | Number of principal variations to report (default 1, min 1, max 10). |
+| `setoption name Temperature value <n>` | `o` | UCI | Play a random move, favouring the better ones, for variety or a weaker opponent (default 0 = off, max 1000). See below. |
 | `position startpos [moves <m1> <m2> ...]` | `p` | UCI | Set up the start position, then play the moves. |
 | `position fen <fen> [moves <m1> <m2> ...]` | `p` | UCI | Set up a FEN position, then play the moves. The FEN move counters are ignored. |
 | `go depth <n>` | `g` | UCI | Search to a fixed depth. `d` can be used in place of `depth`. |
@@ -74,6 +75,7 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 | `datagen [games <n>] [nodes <n>] [randply <n>] [dir <path>] [book <epd>]` | | Custom | Node only. Generate self-play training data as `fen \| score \| result` lines (defaults: 1000 games, 5000 nodes per move, 8 random opening plies, written to `data/`, no book). |
 
 - Other UCI commands and `go` parameters (`ponder`, `searchmoves`, `mate` etc.) are not implemented.
+- `Temperature` is in centipawns. All the root moves are searched and one is played at random, weighted by `exp((score - best) / temperature)`; at 100 a move 100 centipawns worse than the best is 37% as likely to be played. Try 5 or 10 for variety with a modest loss of strength. From 25 up it is clearly weaker, and each doubling is a big step down; 1000 is close to random moves. Forced mates are played as normal. The `info` lines still show the best moves, so `bestmove` can differ from the last `pv`.
 - If `go` is sent before any `position` command the start position is used.
 - Commands are queued; while a search is running only `stop`, `isready` and `quit` are acted on (slowly at present), the rest run when the search finishes.
 - Any commands can be given as command line arguments, as shown in the Node section above.
@@ -82,7 +84,6 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 
 - Use a more standard quiet history mechanism.
 - Modern (to Lozza) search techniques like corrhists and conthists etc.
-- Temperature option.
 - Simplify to a 8x8 or 0x88 board.
 - SEE.
 
