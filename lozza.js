@@ -2,7 +2,7 @@
 // https://github.com/op12no2/lozza
 //
 
-const BUILD = "11.0";
+const BUILD = "12.0";
 
 //{{{  constants
 
@@ -16,9 +16,10 @@ const UINT32_MAX = 4294967295;
 const NET_QA      = 255;
 const NET_QB      = 64;
 const NET_QAB     = NET_QA * NET_QB;
-const NET_SCALE   = 400;
+const NET_SCALE   = 210;
 const NET_I_SIZE  = 768;
-const NET_H1_SIZE = 256;
+const NET_H1_SIZE = 1024;
+const NET_OB      = 8;  // output buckets by piece count: (pieces - 2) / 4
 
 const MATERIAL = new Int32Array([0,100,394,388,588,1207,10000]);
 
@@ -423,15 +424,30 @@ function initPrng () {
 //}}}
 //{{{  net
 
-const NET_WEIGHTS_FILE = '/home/xyzzy/lozza/nets/blobby/lozza-200/quantised.bin';  // ignore - only relevant for dev version
+const NET_WEIGHTS_FILE = '/home/xyzzy/lozza/nets/ob8_w1024/lozza-80/quantised.bin';
 
 const IMAP = new Uint32Array(15 * 256);  // piece+colour -> offset into the flat weights, see initNet()
 
-const net_h1_w_flat = new Int32Array(NET_I_SIZE * NET_H1_SIZE);  // us
-const net_h2_w_flat = new Int32Array(NET_I_SIZE * NET_H1_SIZE);  // them
+// The accumulator updates and the output layer run in WebAssembly SIMD (net.c).
+// The weights and accumulators live in the wasm memory; the arrays below are i16 views
+// of it, so the rest of the JS indexes them exactly as before.
+
+const netWasm = (function () {
+  const b64   = getNetWasm();  // at the end of the file, beside getWeights()
+  const bytes = (typeof Buffer !== 'undefined') ? Buffer.from(b64, 'base64') : Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  return new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
+})();
+
+const NET_W_BYTES   = NET_I_SIZE * NET_H1_SIZE * 2;
+const NET_ACC_BYTES = MAX_PLY * 2 * NET_H1_SIZE * 2;
+const NET_O_BYTES   = NET_H1_SIZE * 2 * NET_OB * 2;
+const NET_HEAP      = netWasm.memory.grow(Math.ceil((2 * NET_W_BYTES + NET_ACC_BYTES + NET_O_BYTES) / 65536)) * 65536;
+
+const net_h1_w_flat = new Int16Array(netWasm.memory.buffer, NET_HEAP,               NET_I_SIZE * NET_H1_SIZE);  // us
+const net_h2_w_flat = new Int16Array(netWasm.memory.buffer, NET_HEAP + NET_W_BYTES, NET_I_SIZE * NET_H1_SIZE);  // them
 const net_h1_b      = new Int32Array(NET_H1_SIZE);
-const net_o_w       = new Int32Array(NET_H1_SIZE*2);
-let   net_o_b       = 0;
+const net_o_w       = new Int16Array(netWasm.memory.buffer, NET_HEAP + 2 * NET_W_BYTES + NET_ACC_BYTES, NET_H1_SIZE * 2 * NET_OB);  // bucket b at b*2*H1
+const net_o_b       = new Int32Array(NET_OB);
 
 // Each node owns the accumulators for its position. They all live in net_acc, one flat
 // array so that v8 sees a constant base: node.acc1 is the offset of the us accumulator
@@ -440,7 +456,9 @@ let   net_o_b       = 0;
 // netEval() needs it; netRefresh() then walks up to the nearest clean ancestor and
 // applies the recorded updates downwards, child = parent + delta.
 
-const net_acc = new Int32Array(MAX_PLY * 2 * NET_H1_SIZE);
+const net_acc = new Int16Array(netWasm.memory.buffer, NET_HEAP + 2 * NET_W_BYTES, MAX_PLY * 2 * NET_H1_SIZE);
+
+netWasm.init(net_h1_w_flat.byteOffset, net_h2_w_flat.byteOffset, net_acc.byteOffset, net_o_w.byteOffset, NET_H1_SIZE);
 
 const UE_MOVE      = 1;
 const UE_CAPTURE   = 2;
@@ -538,12 +556,14 @@ function netLoad () {
   }
 
   offset += NET_H1_SIZE;
-  for (let i = 0; i < NET_H1_SIZE * 2; i++) {
+  for (let i = 0; i < NET_H1_SIZE * 2 * NET_OB; i++) {
     net_o_w[i] = dataView[offset + i];
   }
 
-  offset += NET_H1_SIZE * 2;
-  net_o_b = dataView[offset];
+  offset += NET_H1_SIZE * 2 * NET_OB;
+  for (let i = 0; i < NET_OB; i++) {
+    net_o_b[i] = dataView[offset + i];
+  }
 
 }
 
@@ -606,35 +626,12 @@ function netEval(node, turn) {
 
 function netEval2(o1, o2) {
 
-  const w  = net_o_w;
-  const a  = net_acc;
-  const N  = NET_H1_SIZE | 0;
+  const b = (NET_OB === 1) ? 0 : ((wCount + bCount - 2) >> 2);
 
-  let e  = 0 | 0;
-  let p1 = 0 | 0;
-  let p2 = N | 0;
-  let i1 = o1 | 0;
-  let i2 = o2 | 0;
-
-  while (p1 < N) {
-
-    const x1 = a[i1] | 0;
-    const x2 = a[i2] | 0;
-    i1++; i2++;
-
-    const y1 = (x1 + (x1 ^ (x1 >> 31)) - (x1 >> 31)) >> 1;
-    const y2 = (x2 + (x2 ^ (x2 >> 31)) - (x2 >> 31)) >> 1;
-
-    e = (e + Math.imul(w[p1], Math.imul(y1, y1)) + Math.imul(w[p2], Math.imul(y2, y2))) | 0; // sqrrelu
-
-    p1++; p2++;
-
-  }
-
-  let e2 = e;
+  let e2 = netWasm.eval(o1, o2, Math.imul(b, NET_H1_SIZE << 1)) | 0;
 
   e2 = (e2 / NET_QA) | 0;
-  e2 = (e2 + (net_o_b | 0)) | 0;
+  e2 = (e2 + (net_o_b[b] | 0)) | 0;
   e2 = Math.imul(e2, NET_SCALE | 0) | 0;
   e2 = (e2 / NET_QAB) | 0;
 
@@ -708,22 +705,7 @@ function netMove (parent, node) {
   const from  = node.ueArgs1 | 0;
   const to    = node.ueArgs2 | 0;
 
-  const map = IMAP;
-  const h1w = net_h1_w_flat, h2w = net_h2_w_flat;
-  const a   = net_acc;
-  let   c1  = node.acc1   | 0, c2 = node.acc2   | 0;
-  let   q1  = parent.acc1 | 0, q2 = parent.acc2 | 0;
-
-  const e1 = c1 + NET_H1_SIZE | 0;
-
-  let p1 = map[frObj + from] | 0;
-  let p2 = map[frObj + to]   | 0;
-
-  while (c1 < e1) {
-    a[c1] = a[q1] + h1w[p2] - h1w[p1];
-    a[c2] = a[q2] + h2w[p2] - h2w[p1];
-    c1++; c2++; q1++; q2++; p1++; p2++;
-  }
+  netWasm.addsub(node.acc1, parent.acc1, IMAP[frObj + to], IMAP[frObj + from]);
 
 }
 
@@ -737,23 +719,7 @@ function netCapture (parent, node) {
   const toObj = node.ueArgs2 << 8;
   const to    = node.ueArgs3 | 0;
 
-  const map = IMAP;
-  const h1w = net_h1_w_flat, h2w = net_h2_w_flat;
-  const a   = net_acc;
-  let   c1  = node.acc1   | 0, c2 = node.acc2   | 0;
-  let   q1  = parent.acc1 | 0, q2 = parent.acc2 | 0;
-
-  const e1 = c1 + NET_H1_SIZE | 0;
-
-  let p1 = map[frObj + fr] | 0;
-  let p2 = map[toObj + to] | 0;
-  let p3 = map[frObj + to] | 0;
-
-  while (c1 < e1) {
-    a[c1] = a[q1] + h1w[p3] - h1w[p2] - h1w[p1];
-    a[c2] = a[q2] + h2w[p3] - h2w[p2] - h2w[p1];
-    c1++; c2++; q1++; q2++; p1++; p2++; p3++;
-  }
+  netWasm.addsubsub(node.acc1, parent.acc1, IMAP[frObj + to], IMAP[toObj + to], IMAP[frObj + fr]);
 
 }
 
@@ -768,32 +734,10 @@ function netPromote (parent, node) {
   const captureObj = node.ueArgs3 << 8;
   const promoteObj = node.ueArgs4 << 8;
 
-  const map = IMAP;
-  const h1w = net_h1_w_flat, h2w = net_h2_w_flat;
-  const a   = net_acc;
-  let   c1  = node.acc1   | 0, c2 = node.acc2   | 0;
-  let   q1  = parent.acc1 | 0, q2 = parent.acc2 | 0;
-
-  const e1 = c1 + NET_H1_SIZE | 0;
-
-  let p1 = map[pawnObj    + pawnFr] | 0;
-  let p2 = map[promoteObj + pawnTo] | 0;
-
-  if (captureObj !== 0) {
-    let p3 = map[captureObj + pawnTo] | 0;
-    while (c1 < e1) {
-      a[c1] = a[q1] + h1w[p2] - h1w[p1] - h1w[p3];
-      a[c2] = a[q2] + h2w[p2] - h2w[p1] - h2w[p3];
-      c1++; c2++; q1++; q2++; p1++; p2++; p3++;
-    }
-  }
-  else {
-    while (c1 < e1) {
-      a[c1] = a[q1] + h1w[p2] - h1w[p1];
-      a[c2] = a[q2] + h2w[p2] - h2w[p1];
-      c1++; c2++; q1++; q2++; p1++; p2++;
-    }
-  }
+  if (captureObj !== 0)
+    netWasm.addsubsub(node.acc1, parent.acc1, IMAP[promoteObj + pawnTo], IMAP[pawnObj + pawnFr], IMAP[captureObj + pawnTo]);
+  else
+    netWasm.addsub(node.acc1, parent.acc1, IMAP[promoteObj + pawnTo], IMAP[pawnObj + pawnFr]);
 
 }
 
@@ -808,23 +752,7 @@ function netEpCapture (parent, node) {
   const pawnCaptureObj = node.ueArgs3 << 8;
   const ep             = node.ueArgs4 | 0;
 
-  const map = IMAP;
-  const h1w = net_h1_w_flat, h2w = net_h2_w_flat;
-  const a   = net_acc;
-  let   c1  = node.acc1   | 0, c2 = node.acc2   | 0;
-  let   q1  = parent.acc1 | 0, q2 = parent.acc2 | 0;
-
-  const e1 = c1 + NET_H1_SIZE | 0;
-
-  let p1 = map[pawnObj        + pawnFr] | 0;
-  let p2 = map[pawnObj        + pawnTo] | 0;
-  let p3 = map[pawnCaptureObj + ep] | 0;
-
-  while (c1 < e1) {
-    a[c1] = a[q1] + h1w[p2] - h1w[p1] - h1w[p3];
-    a[c2] = a[q2] + h2w[p2] - h2w[p1] - h2w[p3];
-    c1++; c2++; q1++; q2++; p1++; p2++; p3++;
-  }
+  netWasm.addsubsub(node.acc1, parent.acc1, IMAP[pawnObj + pawnTo], IMAP[pawnObj + pawnFr], IMAP[pawnCaptureObj + ep]);
 
 }
 
@@ -840,24 +768,7 @@ function netCastle (parent, node) {
   const rookFr  = node.ueArgs4 | 0;
   const rookTo  = node.ueArgs5 | 0;
 
-  const map = IMAP;
-  const h1w = net_h1_w_flat, h2w = net_h2_w_flat;
-  const a   = net_acc;
-  let   c1  = node.acc1   | 0, c2 = node.acc2   | 0;
-  let   q1  = parent.acc1 | 0, q2 = parent.acc2 | 0;
-
-  const e1 = c1 + NET_H1_SIZE | 0;
-
-  let p1 = map[kingObj + kingFr] | 0;
-  let p2 = map[kingObj + kingTo] | 0;
-  let p3 = map[rookObj + rookFr] | 0;
-  let p4 = map[rookObj + rookTo] | 0;
-
-  while (c1 < e1) {
-    a[c1] = a[q1] + h1w[p2] - h1w[p1] + h1w[p4] - h1w[p3];
-    a[c2] = a[q2] + h2w[p2] - h2w[p1] + h2w[p4] - h2w[p3];
-    c1++; c2++; q1++; q2++; p1++; p2++; p3++; p4++;
-  }
+  netWasm.addaddsubsub(node.acc1, parent.acc1, IMAP[kingObj + kingTo], IMAP[rookObj + rookTo], IMAP[kingObj + kingFr], IMAP[rookObj + rookFr]);
 
 }
 
@@ -4792,7 +4703,7 @@ function initSearch () {
 //{{{  uci
 
 const nodeHost  = (typeof process)    != 'undefined';  // node
-const shellHost = (typeof lozzaShell) != 'undefined';  // standalone binary, see shell/src/main.rs
+const shellHost = (typeof lozzaShell) != 'undefined';  // standalone binary, see tools/shell/src/main.rs
                                                        // otherwise a web worker
 const fs = (nodeHost) ? require('fs') : 0;
 
@@ -5965,6 +5876,16 @@ for (let i=0; i < argv.length; i++)
 
 function getWeights() {
   return '';
+}
+
+//}}}
+//{{{  wasm
+//
+// The net kernels (net.c built with clang), base64.
+//
+
+function getNetWasm() {
+  return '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';
 }
 
 //}}}
