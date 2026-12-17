@@ -7,7 +7,7 @@ A Javascript UCI chess engine.
 - A single `.js` file that is easily deployed.
 - A NNUE (net) evaluation and PVS search.  
 - Lozza is functionally identical in a Web Worker and Node (or Bun).
-- The code is straight-forward easy-to-tweak; users like to tweak Lozza.
+- The code is straight-forward and easy-to-tweak; users like to hack Lozza.
 - The net is booted from a random init and trained using self-play across nine generations.
 
 ## Web Worker
