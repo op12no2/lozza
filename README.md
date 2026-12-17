@@ -8,7 +8,7 @@ A Javascript UCI chess engine.
 - A NNUE (net) evaluation and PVS search.  
 - Lozza is functionally identical in a Web Worker and Node (or Bun).
 - The code is straight-forward easy-to-tweak; users like to tweak Lozza.
-- The net is booted from a random init of the weights and trained using self-play across nine generations.
+- The net is booted from a random init and trained using self-play across nine generations.
 
 ## Web Worker
 
@@ -31,8 +31,8 @@ lozza.postMessage('go depth 10');
 ## Node
 
 ```
-node lozza12_1024.js                     # interactive
-node lozza12_1024.js uci "go depth 10" q # exec commands and exit
+node lozza12_1024.js                    # interactive
+node lozza12_256.js uci "go depth 10" q # exec commands and exit
 ```
 
 ## Notes
