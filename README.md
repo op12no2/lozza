@@ -9,7 +9,7 @@ A Javascript UCI chess engine.
 - Lozza is functionally identical in a Web Worker and Node (or Bun).
 - The code is straight-forward and easy-to-tweak; users like to hack Lozza.
 - The net is booted from a random init of the weights and trained across nine generations of self-play.
-- Transpiled from Javascript to C for use in chess user interfaces.
+- Additionally transpiled from Javascript to C for use in chess user interfaces.
 
 ## Web Worker
 
