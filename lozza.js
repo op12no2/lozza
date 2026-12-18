@@ -54,9 +54,11 @@ const BASE_MYKILLERS  = BASE_MATEKILLER - 1000;
 const BASE_GPKILLERS  = BASE_MYKILLERS  - 1000;
 const BASE_CASTLING   = BASE_GPKILLERS  - 1000;
 const BASE_BADTAKES   = BASE_CASTLING   - 1000;
-const BASE_HISSLIDE   = (UINT32_MAX >>> 1) - 10000;
-const BASE_SLIDE      = 100;
+const BASE_HISSLIDE   = 1000000;  // added to the signed history so that slide ranks are always positive
 const BASE_PRUNABLE   = BASE_BADTAKES;
+
+const HISTORY_MAX       = 16384;  // history stays within +/- this, see addHistory()
+const HISTORY_BONUS_MAX = 1600;
 
 const MOVE_TO_BITS     = 0;
 const MOVE_FR_BITS     = 8;
@@ -1091,7 +1093,6 @@ function position (bd, turn, rights, ep, moves) {  // @types bd:str turn:str rig
   //}}}
 
   initNode(rootNode);
-  objHistory.fill(BASE_HISSLIDE);
 
 }
 
@@ -2035,6 +2036,7 @@ function nodeStruct () {
   this.ranks  = new Uint32Array(MAX_MOVES);
   this.moves2 = new Uint32Array(MAX_MOVES);
   this.ranks2 = new Uint32Array(MAX_MOVES);
+  this.quiets = new Uint32Array(MAX_MOVES);  // quiet moves searched without a cutoff, see updateHistory()
 
   this.killer1     = 0;
   this.killer2     = 0;
@@ -2042,6 +2044,7 @@ function nodeStruct () {
   this.stage       = 0;
   this.numMoves    = 0;
   this.numMoves2   = 0;
+  this.numQuiets   = 0;
   this.next        = 0;
   this.hashMove    = 0;
   this.hashEval    = 0;
@@ -2344,6 +2347,7 @@ function newGame() {
     ttResize(ttDefault);
 
   ttInit();
+  objHistory.fill(0);
 
 }
 
@@ -2381,6 +2385,7 @@ function genMoves (node, turn) {
   node.stage     = 0;
   node.numMoves  = 0;
   node.numMoves2 = 0;
+  node.numQuiets = 0;
   node.next      = 0;
 
   const b = bdB;
@@ -3105,10 +3110,10 @@ function getNextMove (node) {
         const next  = node.next;
         const num   = node.numMoves;
 
-        let maxR = -INF;
-        let maxI = 0;
+        let maxR = ranks[next];
+        let maxI = next;
 
-        for (let i=next; i < num; i++) {
+        for (let i=next+1; i < num; i++) {
           if (ranks[i] > maxR) {
             maxR = ranks[i];
             maxI = i;
@@ -3151,10 +3156,10 @@ function getNextMove (node) {
         const next  = node.next;
         const num   = node.numMoves2;
 
-        let maxR = -INF;
-        let maxI = 0;
+        let maxR = ranks[next];
+        let maxI = next;
 
-        for (let i=next; i < num; i++) {
+        for (let i=next+1; i < num; i++) {
           if (ranks[i] > maxR) {
             maxR = ranks[i];
             maxI = i;
@@ -3193,22 +3198,11 @@ function rankSlides (node) {
     const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
     const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
 
-    const hisScore = objHistory[(frObj << 8) + to];
+    const fr          = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
+    const slideScores = SLIDE_SCORES[frObj];
 
-    if (hisScore === BASE_HISSLIDE) {
+    node.ranks2[i] = BASE_HISSLIDE + objHistory[(frObj << 8) + to] + slideScores[to] - slideScores[fr];
 
-      const fr          = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
-      const slideScores = SLIDE_SCORES[frObj];
-
-      node.ranks2[i] = BASE_SLIDE + slideScores[to] - slideScores[fr];
-
-    }
-
-    else {
-
-      node.ranks2[i] = hisScore;
-
-    }
   }
 }
 
@@ -3507,14 +3501,34 @@ function addKiller (node, score, move) {
 //}}}
 //{{{  history
 
-const objHistory = new Uint32Array(15 * 256);
+const objHistory = new Int32Array(15 * 256);  // cleared in newGame()
+
+// The second term pulls the score back towards 0 in proportion to its size, which keeps it
+// within +/- HISTORY_MAX and lets old results fade.
 
 function addHistory (bonus, move) {
 
   const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
   const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+  const idx   = (frObj << 8) + to;
+  const his   = objHistory[idx];
 
-  objHistory[(frObj << 8) + to] += bonus;
+  objHistory[idx] = his + bonus - ((Math.imul(his, Math.abs(bonus)) / HISTORY_MAX) | 0);
+
+}
+
+// A quiet move caused a cutoff: reward it and penalise the quiets searched before it.
+
+function updateHistory (node, depth, bestMove) {
+
+  const bonus  = Math.min(Math.imul(16, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const quiets = node.quiets;
+  const num    = node.numQuiets;
+
+  addHistory(bonus, bestMove);
+
+  for (let i=0; i < num; i++)
+    addHistory(-bonus, quiets[i]);
 
 }
 
@@ -4185,23 +4199,17 @@ function rootSearch (node, depth, turn, alpha, beta) {
         if (bestScore >= beta) {
           addKiller(node, bestScore, bestMove);
           if ((move & MOVE_NOISY_MASK) === 0)
-            addHistory(Math.imul(Math.imul(depth, depth), depth), bestMove);
+            updateHistory(node, depth, bestMove);
           if (rootNumExcluded === 0)
             ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, node.ev);
           return bestScore;
         }
-
-        else {
-          if ((move & MOVE_NOISY_MASK) === 0)
-            addHistory(Math.imul(depth, depth), bestMove);
-        }
       }
     }
 
-    else {
-      if ((move & MOVE_NOISY_MASK) === 0)
-        addHistory(-depth, move);
-    }
+    if ((move & MOVE_NOISY_MASK) === 0)
+      node.quiets[node.numQuiets++] = move;
+
   }
 
   // update tt etc
@@ -4482,22 +4490,16 @@ function search (node, depth, turn, alpha, beta) {
         if (bestScore >= beta) {
           addKiller(node, bestScore, bestMove);
           if ((move & MOVE_NOISY_MASK) === 0)
-            addHistory(Math.imul(Math.imul(depth, depth), depth), bestMove);
+            updateHistory(node, depth, bestMove);
           ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
           return bestScore;
-        }
-
-        else {
-          if ((move & MOVE_NOISY_MASK) === 0)
-            addHistory(Math.imul(depth, depth), bestMove);
         }
       }
     }
 
-    else {
-      if ((move & MOVE_NOISY_MASK) === 0)
-        addHistory(-depth, move);
-    }
+    if ((move & MOVE_NOISY_MASK) === 0)
+      node.quiets[node.numQuiets++] = move;
+
   }
 
   // mate
