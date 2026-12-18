@@ -89,7 +89,6 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 
 ## Todo
 
-- Use a more standard quiet history mechanism.
 - Modern (to Lozza) search techniques like corrhists and conthists etc.
 - Simplify to a 8x8 or 0x88 board.
 - SEE.
