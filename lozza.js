@@ -59,6 +59,7 @@ const BASE_PRUNABLE   = BASE_BADTAKES;
 
 const HISTORY_MAX       = 16384;  // history stays within +/- this, see addHistory()
 const HISTORY_BONUS_MAX = 1600;
+const HISTORY_LMR_DIV   = 8192;   // a quiet's history changes its reduction by history / this
 
 const MOVE_TO_BITS     = 0;
 const MOVE_FR_BITS     = 8;
@@ -3517,6 +3518,15 @@ function addHistory (bonus, move) {
 
 }
 
+function getHistory (move) {
+
+  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
+  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+
+  return objHistory[(frObj << 8) + to];
+
+}
+
 // A quiet move caused a cutoff: reward it and penalise the quiets searched before it.
 
 function updateHistory (node, depth, bestMove) {
@@ -4161,6 +4171,8 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
     else if (doLMR !== 0 && numLegalMoves > 4) {
       R = LMR_LOOKUP[(depth << 8) + numPrunes];
+      if ((move & MOVE_NOISY_MASK) === 0)
+        R = Math.max(R - ((getHistory(move) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
     }
 
     const nullWindow = (numLegalMoves > 1 || R) | 0;
@@ -4454,6 +4466,8 @@ function search (node, depth, turn, alpha, beta) {
 
     else if (doLMR !== 0 && numLegalMoves > 4) {
       R = LMR_LOOKUP[(depth << 8) + numPrunes];
+      if ((move & MOVE_NOISY_MASK) === 0)
+        R = Math.max(R - ((getHistory(move) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
     }
 
     const nullWindow = ((pvNode !== 0 && numLegalMoves > 1) || R) | 0;
