@@ -57,9 +57,12 @@ const BASE_BADTAKES   = BASE_CASTLING   - 1000;
 const BASE_HISSLIDE   = 1000000;  // added to the signed history so that slide ranks are always positive
 const BASE_PRUNABLE   = BASE_BADTAKES;
 
-const HISTORY_MAX       = 16384;  // history stays within +/- this, see addHistory()
+const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyStep()
 const HISTORY_BONUS_MAX = 1600;
-const HISTORY_LMR_DIV   = 8192;   // a quiet's history changes its reduction by history / this
+const HISTORY_LMR_DIV   = 12288;  // a quiet's history changes its reduction by history / this
+
+const CONT_SIZE = 768;                    // 12 pieces x 64 squares, see HMAP
+const CONT_NONE = CONT_SIZE * CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
 
 const MOVE_TO_BITS     = 0;
 const MOVE_FR_BITS     = 8;
@@ -2046,6 +2049,7 @@ function nodeStruct () {
   this.numMoves    = 0;
   this.numMoves2   = 0;
   this.numQuiets   = 0;
+  this.prevBase    = CONT_NONE;  // row of contHistory for the move that led to this node, set by the parent
   this.next        = 0;
   this.hashMove    = 0;
   this.hashEval    = 0;
@@ -2349,6 +2353,7 @@ function newGame() {
 
   ttInit();
   objHistory.fill(0);
+  contHistory.fill(0);
 
 }
 
@@ -3193,6 +3198,9 @@ function getNextMove (node) {
 
 function rankSlides (node) {
 
+  const c1 = node.prevBase;
+  const c2 = prev2Base(node);
+
   for (let i=0; i < node.numMoves2; i++) {
 
     const move  = node.moves2[i];
@@ -3202,7 +3210,7 @@ function rankSlides (node) {
     const fr          = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
     const slideScores = SLIDE_SCORES[frObj];
 
-    node.ranks2[i] = BASE_HISSLIDE + objHistory[(frObj << 8) + to] + slideScores[to] - slideScores[fr];
+    node.ranks2[i] = BASE_HISSLIDE + getHistory(move, c1, c2) + slideScores[to] - slideScores[fr];
 
   }
 }
@@ -3502,28 +3510,67 @@ function addKiller (node, score, move) {
 //}}}
 //{{{  history
 
-const objHistory = new Int32Array(15 * 256);  // cleared in newGame()
+// Three tables, all cleared in newGame(). objHistory is indexed by the moving piece and
+// its to square. contHistory is the same thing again, but one table for each previous move:
+// the row is the piece and to square of an earlier move (c1 for the move that led to this
+// node, c2 for the move before that) and the column is the piece and to square of this move.
+
+const objHistory  = new Int32Array(15 * 256);
+const contHistory = new Int16Array((CONT_SIZE + 1) * CONT_SIZE);
+const HMAP        = new Uint32Array(15 * 256);  // piece+colour and square -> 0..767, see initSearch()
+
+// The row of contHistory for a move.
+
+function contBase (move) {
+
+  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
+  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+
+  return Math.imul(HMAP[(frObj << 8) + to], CONT_SIZE);
+
+}
+
+// The row of contHistory for the move before the one that led to node.
+
+function prev2Base (node) {
+
+  if (node.parentNode !== null)
+    return node.parentNode.prevBase;
+
+  return CONT_NONE;
+
+}
 
 // The second term pulls the score back towards 0 in proportion to its size, which keeps it
 // within +/- HISTORY_MAX and lets old results fade.
 
-function addHistory (bonus, move) {
+function historyStep (his, bonus) {
+
+  return his + bonus - ((Math.imul(his, Math.abs(bonus)) / HISTORY_MAX) | 0);
+
+}
+
+function addHistory (bonus, move, c1, c2) {
 
   const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
   const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
   const idx   = (frObj << 8) + to;
-  const his   = objHistory[idx];
+  const h     = HMAP[idx];
 
-  objHistory[idx] = his + bonus - ((Math.imul(his, Math.abs(bonus)) / HISTORY_MAX) | 0);
+  objHistory[idx]     = historyStep(objHistory[idx],     bonus);
+  contHistory[c1 + h] = historyStep(contHistory[c1 + h], bonus);
+  contHistory[c2 + h] = historyStep(contHistory[c2 + h], bonus);
 
 }
 
-function getHistory (move) {
+function getHistory (move, c1, c2) {
 
   const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
   const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+  const idx   = (frObj << 8) + to;
+  const h     = HMAP[idx];
 
-  return objHistory[(frObj << 8) + to];
+  return objHistory[idx] + contHistory[c1 + h] + contHistory[c2 + h];
 
 }
 
@@ -3534,11 +3581,13 @@ function updateHistory (node, depth, bestMove) {
   const bonus  = Math.min(Math.imul(16, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
   const quiets = node.quiets;
   const num    = node.numQuiets;
+  const c1     = node.prevBase;
+  const c2     = prev2Base(node);
 
-  addHistory(bonus, bestMove);
+  addHistory(bonus, bestMove, c1, c2);
 
   for (let i=0; i < num; i++)
-    addHistory(-bonus, quiets[i]);
+    addHistory(-bonus, quiets[i], c1, c2);
 
 }
 
@@ -4155,6 +4204,8 @@ function rootSearch (node, depth, turn, alpha, beta) {
     if (node.base <= BASE_PRUNABLE)
       numPrunes++;
 
+    node.childNode.prevBase = contBase(move);
+
     // send current move to UCI?
 
     if (statsNodes > 10000000)
@@ -4172,7 +4223,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
     else if (doLMR !== 0 && numLegalMoves > 4) {
       R = LMR_LOOKUP[(depth << 8) + numPrunes];
       if ((move & MOVE_NOISY_MASK) === 0)
-        R = Math.max(R - ((getHistory(move) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
+        R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
     }
 
     const nullWindow = (numLegalMoves > 1 || R) | 0;
@@ -4380,6 +4431,7 @@ function search (node, depth, turn, alpha, beta) {
 
     repLo = repHi;
 
+    node.childNode.prevBase = CONT_NONE;
     node.childNode.ueType   = UE_COPY;  // same pieces, so the child inherits our accumulators
     node.childNode.accDirty = 1;
 
@@ -4455,6 +4507,8 @@ function search (node, depth, turn, alpha, beta) {
     if (node.base <= BASE_PRUNABLE)
       numPrunes++;
 
+    node.childNode.prevBase = contBase(move);
+
     // extend/reduce
 
     E = 0;
@@ -4467,7 +4521,7 @@ function search (node, depth, turn, alpha, beta) {
     else if (doLMR !== 0 && numLegalMoves > 4) {
       R = LMR_LOOKUP[(depth << 8) + numPrunes];
       if ((move & MOVE_NOISY_MASK) === 0)
-        R = Math.max(R - ((getHistory(move) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
+        R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
     }
 
     const nullWindow = ((pvNode !== 0 && numLegalMoves > 1) || R) | 0;
@@ -4772,6 +4826,16 @@ function initSearch () {
   for (let p=0; p < MAX_PLY; p++) {
     for (let m=0; m < MAX_MOVES; m++) {
       LMR_LOOKUP[(p << 8) + m] = (1 + p/5 + m/20) | 0;  // stride MAX_MOVES
+    }
+  }
+
+  // HMAP numbers each piece on each square 0..767: white pieces first, pawn to king, 64 squares each.
+
+  for (let i=0; i < 64; i++) {
+    const sq = B88[i];
+    for (let piece=PAWN; piece <= KING; piece++) {
+      HMAP[(piece << 8) + sq]           = (piece - 1) * 64 + i;
+      HMAP[((piece | BLACK) << 8) + sq] = (piece + 5) * 64 + i;
     }
   }
 
