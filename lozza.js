@@ -4416,7 +4416,7 @@ function search (node, depth, turn, alpha, beta) {
 
   if (doBeta !== 0 && depth > 2 && ev > beta) {
 
-    R = 3 + improving;
+    R = 3 + improving + ((depth / 4) | 0) + Math.min(((ev - beta) / 200) | 0, 3);  // more at depth and when well above beta
 
     loHash ^= loEP[bdEp];
     hiHash ^= hiEP[bdEp];
