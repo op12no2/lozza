@@ -9,7 +9,7 @@ A Javascript UCI chess engine.
 - Lozza is functionally identical in a Web Worker and Node (or Bun).
 - The code is straight-forward and easy-to-tweak; users like to hack Lozza.
 - The net is booted from a random init of the weights and trained across nine generations of self-play.
-- Additionally transpiled from Javascript to C for use in chess user interfaces.
+- Lozza is additionally transpiled from Javascript to C for use in chess user interfaces.
 
 ## Web Worker
 
@@ -47,7 +47,7 @@ Let me know if you would like binaries for different platforms and architectures
 - The repo copy of `lozza.js` will not work because it does not have any embedded weights; always use the latest release.
 - The code is best read with a folding editor; I use foldit in a WSL terminal - link below.
 - Lozza needs a rewrite/tidy. It's a little ugly with a 12x12 board inherited from my 1980 era engine and search is way behind the hobby coalface.
-- While Lozza releases include binaries, the main focus of the project is a reasonably strong chess engine in a web/app embedded context. While I use SPRT, I do not SPRT-grind, but I'm sure there is a lot of Elo to be had if anybody has the inclination to do so with a Javascript engine.
+- Lozza releases include binaries, but the main focus is a reasonably strong chess engine in a web/app embedded context. While I use SPRT, I do not SPRT-grind, but I'm sure there is a lot of Elo to be had if anybody has the inclination to do so with a Javascript engine.
 
 ## UCI protocol
 
