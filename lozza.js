@@ -61,6 +61,8 @@ const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyS
 const HISTORY_BONUS_MAX = 1600;
 const HISTORY_LMR_DIV   = 12288;  // a quiet's history changes its reduction by history / this
 
+const SE_DEPTH = 8;  // singular extensions from this depth
+
 const CONT_SIZE = 768;                    // 12 pieces x 64 squares, see HMAP
 const CONT_NONE = CONT_SIZE * CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
 
@@ -2053,6 +2055,10 @@ function nodeStruct () {
   this.next        = 0;
   this.hashMove    = 0;
   this.hashEval    = 0;
+  this.hashScore   = 0;  // these three are only valid when hashMove is set
+  this.hashDepth   = 0;
+  this.hashType    = 0;
+  this.excluded    = 0;  // the move a singular search leaves out, see search()
   this.base        = 0;
   this.inCheck     = 0;
   this.ev          = 0;
@@ -2335,9 +2341,6 @@ function ttGet (node, depth, alpha, beta) {
 
   node.hashEval = (data << 16) >> 16;
 
-  if ((info & 0xFF) < depth)
-    return TTSCORE_UNKNOWN;
-
   const type = (info >>> 8) & 0xFF;
 
   var score = data >> 16;
@@ -2347,6 +2350,13 @@ function ttGet (node, depth, alpha, beta) {
 
   else if (score >= MINMATE && score <= MATE)
     score -= node.ply;
+
+  node.hashScore = score;
+  node.hashDepth = info & 0xFF;
+  node.hashType  = type;
+
+  if ((info & 0xFF) < depth)
+    return TTSCORE_UNKNOWN;
 
   if (type === TT_EXACT)
     return score;
@@ -3778,6 +3788,7 @@ let statsSoftNodes = 0;  // stop between id iterations when reached
 let statsHardNodes = 0;  // stop mid search when reached
 let statsTimeOut   = 0;
 let statsSelDepth  = 0;
+let statsRootDepth = 0;  // depth of the current root search
 let statsBestMove  = 0;
 let statsBestScore = 0;
 
@@ -4225,6 +4236,8 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
   node.pvLen = 0;
 
+  statsRootDepth = depth;
+
   if (node.childNode === null) {
     statsTimeOut = 1;
     return 0;
@@ -4437,10 +4450,14 @@ function search (node, depth, turn, alpha, beta) {
 
   score = ttGet(node, depth, alpha, beta);  // sets/clears node.hashMove and node.hashEval
 
-  if (pvNode === 0 && score !== TTSCORE_UNKNOWN)
+  // a singular search (see below) leaves out one move, so it cannot use or store the hash score
+
+  const excluded = node.excluded;
+
+  if (pvNode === 0 && score !== TTSCORE_UNKNOWN && excluded === 0)
     return score;
 
-  const doBeta = ((pvNode === 0 && inCheck === 0 && beta < MINMATE)) | 0;
+  const doBeta = ((pvNode === 0 && inCheck === 0 && beta < MINMATE && excluded === 0)) | 0;
 
   let R = 0;
   let E = 0;
@@ -4545,11 +4562,45 @@ function search (node, depth, turn, alpha, beta) {
 
   }
 
+  // singular extension
+  //
+  // When the hash move has a lower bound from a deep enough search, search the other
+  // moves to a reduced depth against a window a little below that score. If none of
+  // them gets there the hash move is singular and is extended by a ply. If one does
+  // and even the lowered window is not below beta, two moves beat beta, so cut.
+  //
+
+  let singular = 0;
+
+  if (depth >= SE_DEPTH && excluded === 0 && node.hashMove !== 0 && node.hashDepth >= depth - 3 && node.hashType !== TT_ALPHA && Math.abs(node.hashScore) < MINMATE && node.ply < Math.imul(statsRootDepth, 2)) {
+
+    const sMove = node.hashMove;
+    const sBeta = node.hashScore - Math.imul(depth, 2);
+
+    node.excluded = sMove;
+    score = search(node, (depth - 1) >> 1, turn, sBeta - 1, sBeta);
+    node.excluded = 0;
+    node.hashMove = sMove;
+
+    if (statsTimeOut !== 0)
+      return 0;
+
+    if (score < sBeta)
+      singular = sMove;
+
+    else if (sBeta >= beta)
+      return sBeta;
+
+  }
+
   genMoves(node, turn);
 
   statsNodes++;
 
   while ((move = getNextMove(node)) !== 0) {
+
+    if (excluded !== 0 && (move & MOVE_CLEAN_MASK) === excluded)
+      continue;
 
     // prune
 
@@ -4596,6 +4647,9 @@ function search (node, depth, turn, alpha, beta) {
         R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
     }
 
+    if (singular !== 0 && (move & MOVE_CLEAN_MASK) === singular)
+      E = 1;
+
     const nullWindow = ((pvNode !== 0 && numLegalMoves > 1) || R) | 0;
 
     score = alpha;
@@ -4631,7 +4685,8 @@ function search (node, depth, turn, alpha, beta) {
           addKiller(node, bestScore, bestMove);
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
-          ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
+          if (excluded === 0)
+            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
           return bestScore;
         }
       }
@@ -4646,6 +4701,9 @@ function search (node, depth, turn, alpha, beta) {
 
   if (numLegalMoves === 0) {
 
+    if (excluded !== 0)
+      return alpha;  // the left out move is the only legal one
+
     if (inCheck !== 0) {
       //ttPut(TT_EXACT, depth, -MATE + node.ply, 0, node.ply, alpha, beta, ev);
       return -MATE + node.ply;
@@ -4657,6 +4715,9 @@ function search (node, depth, turn, alpha, beta) {
     }
 
   }
+
+  if (excluded !== 0)
+    return bestScore;
 
   if (bestScore > oAlpha) {
     ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
