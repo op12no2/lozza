@@ -2165,21 +2165,31 @@ function initNodes () {
 //}}}
 //{{{  tt
 
+//
+// The hash table is one Int32Array of buckets. A bucket is TT_SLOTS entries and an
+// entry is TT_WIDTH words (16 bytes), so a bucket is the size of a cache line.
+//
+//   word 0  the high word of the hash (the low word picks the bucket)
+//   word 1  move
+//   word 2  score << 16 | eval, both int16
+//   word 3  age << 16 | type << 8 | depth, 0 when the entry is empty
+//
+// age is the number of the search that last used the entry, see ttNewSearch().
+//
+
+const TT_WIDTH  = 4;                    // words in an entry
+const TT_SLOTS  = 4;                    // entries in a bucket
+const TT_BUCKET = TT_SLOTS * TT_WIDTH;  // words in a bucket
+const TT_SHIFT  = 4;                    // log2(TT_BUCKET)
+
 let ttDefault = 16;  // mb
-let ttSize    = 1;
-let ttMask    = 0;
+let ttSize    = 1;   // entries
+let ttMask    = 0;   // buckets - 1
+let ttAge     = 0;   // 0..255
 
-let ttLo    = new Int32Array(ttSize);
-let ttHi    = new Int32Array(ttSize);
-let ttType  = new Uint8Array(ttSize);
-let ttDepth = new Int8Array(ttSize);
-let ttMove  = new Uint32Array(ttSize);
-let ttEval  = new Int16Array(ttSize);
-let ttScore = new Int16Array(ttSize);
+let tt = new Int32Array(ttSize * TT_BUCKET);  // one bucket until ttResize()
 
-const ttWidth = 18;
-
-let ttHashUsed = 0;
+const ttWidth = 16;  // bytes in an entry
 
 //{{{  ttResize
 
@@ -2191,15 +2201,10 @@ function ttResize(N_MB) {
   const pow2           = Math.ceil(Math.log2(entriesNeeded));
 
   ttSize = 1 << pow2;
-  ttMask = ttSize - 1;
+  ttMask = ((ttSize / TT_SLOTS) | 0) - 1;
+  ttAge  = 0;
 
-  ttLo    = new Int32Array(ttSize);
-  ttHi    = new Int32Array(ttSize);
-  ttType  = new Uint8Array(ttSize);
-  ttDepth = new Int8Array(ttSize);
-  ttMove  = new Uint32Array(ttSize);
-  ttEval  = new Int16Array(ttSize);
-  ttScore = new Int16Array(ttSize);
+  tt = new Int32Array(ttSize * TT_WIDTH);
 
   const sm   = silentMode;
   silentMode = 0;
@@ -2211,18 +2216,75 @@ function ttResize(N_MB) {
 }
 
 //}}}
+//{{{  ttNewSearch
 
+function ttNewSearch () {
+
+  ttAge = (ttAge + 1) & 0xFF;
+
+}
+
+//}}}
+//{{{  ttSlot
+//
+// The entry for the current position, -1 if there is none.
+//
+
+function ttSlot () {
+
+  const base = (loHash & ttMask) << TT_SHIFT;
+
+  for (let i=base; i < base + TT_BUCKET; i += TT_WIDTH) {
+    if (tt[i] === hiHash && tt[i+3] !== 0)
+      return i;
+  }
+
+  return -1;
+
+}
+
+//}}}
 //{{{  ttPut
 
 function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
 
-  const idx = loHash & ttMask;
+  const base = (loHash & ttMask) << TT_SHIFT;
 
-  if (depth === 0 && ttType[idx] !== TT_EMPTY && ttDepth[idx] > 0)
+  //
+  // Use the entry for this position if there is one. If not, replace the entry
+  // that is worth least: an empty one, else the shallowest, where each search
+  // since an entry was last used counts as 8 plies.
+  //
+
+  let slot  = base;
+  let same  = 0;
+  let worst = INF;
+
+  for (let i=base; i < base + TT_BUCKET; i += TT_WIDTH) {
+
+    const info = tt[i+3];
+
+    if (info !== 0 && tt[i] === hiHash) {
+      slot = i;
+      same = 1;
+      break;
+    }
+
+    const worth = info === 0 ? -INF : (info & 0xFF) - 8 * ((ttAge - (info >>> 16)) & 0xFF);
+
+    if (worth < worst) {
+      slot  = i;
+      worst = worth;
+    }
+
+  }
+
+  // qsearch does not replace a deeper entry that this search has used
+
+  const old = tt[slot+3];
+
+  if (depth === 0 && (old & 0xFF) > 0 && (old >>> 16) === ttAge)
     return;
-
-  if (ttType[idx] === TT_EMPTY)
-    ttHashUsed++;
 
   if (score <= -MINMATE && score >= -MATE)
     score -= ply;
@@ -2230,15 +2292,14 @@ function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
   else if (score >= MINMATE && score <= MATE)
     score += ply;
 
-  ttLo[idx]    = loHash;
-  ttHi[idx]    = hiHash;
-  ttType[idx]  = type;
-  ttDepth[idx] = depth;
-  ttScore[idx] = score;
-  ttEval[idx]  = ev;
+  // keep the move of the same position if there is no new one
 
-  if (move !== 0)
-    ttMove[idx] = move & MOVE_CLEAN_MASK;
+  if (same === 0 || move !== 0)
+    tt[slot+1] = move & MOVE_CLEAN_MASK;
+
+  tt[slot]   = hiHash;
+  tt[slot+2] = (score << 16) | (ev & 0xFFFF);
+  tt[slot+3] = (ttAge << 16) | (type << 8) | depth;
 
 }
 
@@ -2247,35 +2308,39 @@ function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
 
 function ttGet (node, depth, alpha, beta) {
 
-  const idx   = loHash & ttMask;
-  const type  = ttType[idx];
-
   node.hashMove = 0;
   node.hashEval = INF;
 
-  if (type === TT_EMPTY)
+  const slot = ttSlot();
+
+  if (slot < 0)
     return TTSCORE_UNKNOWN;
 
-  const lo = ttLo[idx];
-  const hi = ttHi[idx];
+  const move = tt[slot+1];
+  const data = tt[slot+2];
+  const info = tt[slot+3];
 
-  if (lo !== loHash || hi !== hiHash)
-    return TTSCORE_UNKNOWN;
+  // the entry is still useful so make it this search's
+
+  if ((info >>> 16) !== ttAge)
+    tt[slot+3] = (ttAge << 16) | (info & 0xFFFF);
 
   //
   // Set the hash move before the depth check
   // so that iterative deepening works.
   //
 
-  if (ttValidate(ttMove[idx]) !== 0)
-    node.hashMove = ttMove[idx];
+  if (ttValidate(move) !== 0)
+    node.hashMove = move;
 
-  node.hashEval = ttEval[idx];
+  node.hashEval = (data << 16) >> 16;
 
-  if (ttDepth[idx] < depth)
+  if ((info & 0xFF) < depth)
     return TTSCORE_UNKNOWN;
 
-  var score = ttScore[idx];
+  const type = (info >>> 8) & 0xFF;
+
+  var score = data >> 16;
 
   if (score <= -MINMATE && score >= -MATE)
     score += node.ply;
@@ -2297,26 +2362,35 @@ function ttGet (node, depth, alpha, beta) {
 }
 
 //}}}
-//{{{  ttUpdateEval
-
-function ttUpdateEval (ev) {
-
-  const idx = loHash & ttMask;
-
-  if (ttType[idx] !== TT_EMPTY && ttLo[idx] === loHash && ttHi[idx] === hiHash)
-    ttEval[idx] = ev;
-
-}
-
-//}}}
 //{{{  ttInit
 
 function ttInit () {
 
-  ttType.fill(TT_EMPTY);
-  ttMove.fill(0);
+  tt.fill(0);
 
-  ttHashUsed = 0;
+  ttAge = 0;
+
+}
+
+//}}}
+//{{{  ttHashFull
+//
+// How many of the first 1000 entries this search has used.
+//
+
+function ttHashFull () {
+
+  const n = Math.min(1000, ttSize);
+
+  let used = 0;
+
+  for (let i=0; i < n; i++) {
+    const info = tt[i * TT_WIDTH + 3];
+    if (info !== 0 && (info >>> 16) === ttAge)
+      used++;
+  }
+
+  return used;
 
 }
 
@@ -3847,7 +3921,7 @@ function report (units, value, depth) {
 
   const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
   const scoreStr = 'score ' + units + ' ' + value;
-  const hashStr  = 'hashfull ' + (1000 * ttHashUsed / ttSize | 0);
+  const hashStr  = 'hashfull ' + ttHashFull();
 
   uciSend('info', depthStr, scoreStr, nodeStr, hashStr, pvStr);
 
@@ -3880,7 +3954,7 @@ function reportMultiPV (depth) {
   const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
 
   const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
-  const hashStr  = 'hashfull ' + (1000 * ttHashUsed / ttSize | 0);
+  const hashStr  = 'hashfull ' + ttHashFull();
 
   const n = Math.min(multiPV, multiPVNum);
 
@@ -3982,7 +4056,7 @@ function temperaturePick () {
 // the command queue. When not set (bench etc.) there are no awaits so go()
 // runs synchronously as before.
 //
-// go() is Ethereal shaped.
+// go() is Ethereal shaped - ish - no code was copied - no licence worries for Lozza embedders.
 //
 
 async function go (maxPly, canYield) {
@@ -4177,7 +4251,6 @@ function rootSearch (node, depth, turn, alpha, beta) {
   node.inCheck = inCheck;
   node.ev      = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
 
-  ttUpdateEval(node.ev);
   cache(node);
   genMoves(node, turn);
 
@@ -4472,7 +4545,6 @@ function search (node, depth, turn, alpha, beta) {
 
   }
 
-  ttUpdateEval(ev);
   genMoves(node, turn);
 
   statsNodes++;
@@ -4631,7 +4703,6 @@ function qSearch (node, depth, turn, alpha, beta) {
 
   node.inCheck = 0;  // but not used
 
-  ttUpdateEval(ev);
   cache(node);
   genQMoves(node, turn);
 
@@ -5092,6 +5163,7 @@ function uciExec (commands, canYield) {
         }
 
         initStats();
+        ttNewSearch();
 
         let depth     = Math.max(uciGetInt(tokens, 'depth', 0), uciGetInt(tokens, 'd', 0));
         let moveTime  = uciGetInt(tokens, 'movetime', 0);
@@ -5109,7 +5181,7 @@ function uciExec (commands, canYield) {
         if (depth <= 0)
           depth = MAX_PLY;
 
-        depth = Math.min(depth, MAX_PLY - 1);  // ttDepth is int8 and LMR_LOOKUP has MAX_PLY rows
+        depth = Math.min(depth, MAX_PLY - 1);  // tt depth is 8 bits and LMR_LOOKUP has MAX_PLY rows
 
         if (moveTime > 0)
           statsMoveTime = moveTime;

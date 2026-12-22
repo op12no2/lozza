@@ -98,7 +98,6 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 - https://chessprogramming.org - Chess programming wiki
 - https://backscattering.de/chess/uci - UCI protocol
 - https://talkchess.com - Talkchess forums
-- https://chessprogramming.org/Fruit - Fruit 2.1 (early Lozza HCE was based on Fruit)
 - https://nodejs.org/en - Node
 - https://github.com/op12no2/foldit - Folding editor
 - https://github.com/jw1912/bullet - bullet net trainer
