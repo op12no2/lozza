@@ -58,10 +58,10 @@ const BASE_HISSLIDE   = 1000000;  // added to the signed history so that slide r
 const BASE_PRUNABLE   = BASE_BADTAKES;
 
 const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyStep()
-const HISTORY_BONUS_MAX = 1600;
-const HISTORY_LMR_DIV   = 12288;  // a quiet's history changes its reduction by history / this
+const HISTORY_BONUS_MAX = 1642;
+const HISTORY_LMR_DIV   = 10303;  // a quiet's history changes its reduction by history / this
 
-const SE_DEPTH = 8;  // singular extensions from this depth
+const SE_DEPTH = 5;  // singular extensions from this depth
 
 const CONT_SIZE = 768;                    // 12 pieces x 64 squares, see HMAP
 const CONT_NONE = CONT_SIZE * CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
@@ -3662,7 +3662,7 @@ function getHistory (move, c1, c2) {
 
 function updateHistory (node, depth, bestMove) {
 
-  const bonus  = Math.min(Math.imul(16, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const bonus  = Math.min(Math.imul(22, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
   const quiets = node.quiets;
   const num    = node.numQuiets;
   const c1     = node.prevBase;
@@ -4097,7 +4097,7 @@ async function go (maxPly, canYield) {
 
       alpha = -INF;
       beta  = INF;
-      delta = 10;
+      delta = 8;
       depth = ply;
 
       if (ply >= 4 && pvIdx < multiPVNum) {
@@ -4483,7 +4483,7 @@ function search (node, depth, turn, alpha, beta) {
 
   // beta prune
 
-  if (doBeta !== 0 && depth <= 8 && (ev - Math.imul(depth, 100)) >= (beta - Math.imul(improving, 50)))
+  if (doBeta !== 0 && depth <= 8 && (ev - Math.imul(depth, 77)) >= (beta - Math.imul(improving, 59)))
     return ev;
 
   // alpha prune
@@ -4506,7 +4506,9 @@ function search (node, depth, turn, alpha, beta) {
 
   if (doBeta !== 0 && depth > 2 && ev > beta) {
 
-    R = 3 + improving + ((depth / 4) | 0) + Math.min(((ev - beta) / 200) | 0, 3);  // more at depth and when well above beta
+    // the first part is in 1/64 plies: more when improving and at depth. then more when well above beta
+
+    R = ((178 + Math.imul(improving, 43) + Math.imul(depth, 14)) >> 6) + Math.min(((ev - beta) / 187) | 0, 3);
 
     loHash ^= loEP[bdEp];
     hiHash ^= hiEP[bdEp];
@@ -4540,7 +4542,7 @@ function search (node, depth, turn, alpha, beta) {
   }
 
   const oAlpha = alpha;
-  const doFP   = (inCheck === 0 && depth <= 4) | 0;
+  const doFP   = (inCheck === 0 && depth <= 5) | 0;
   const doLMR  = (inCheck === 0 && depth >= 3) | 0;
   const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
   const doIIR  = (node.hashMove === 0 && pvNode !== 0 && depth > 3) | 0;
@@ -4575,7 +4577,7 @@ function search (node, depth, turn, alpha, beta) {
   if (depth >= SE_DEPTH && excluded === 0 && node.hashMove !== 0 && node.hashDepth >= depth - 3 && node.hashType !== TT_ALPHA && Math.abs(node.hashScore) < MINMATE && node.ply < Math.imul(statsRootDepth, 2)) {
 
     const sMove = node.hashMove;
-    const sBeta = node.hashScore - Math.imul(depth, 2);
+    const sBeta = node.hashScore - depth;
 
     node.excluded = sMove;
     score = search(node, (depth - 1) >> 1, turn, sBeta - 1, sBeta);
@@ -4606,10 +4608,10 @@ function search (node, depth, turn, alpha, beta) {
 
     const prune = (numLegalMoves > 0 && node.base <= BASE_PRUNABLE && alpha > -MINMATE) | 0;
 
-    if (doLMP !== 0 && prune !== 0 && numPrunes > Math.imul(depth, 5))
+    if (doLMP !== 0 && prune !== 0 && numPrunes > Math.imul(depth, 4))
       continue;
 
-    if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 120)) < alpha)
+    if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 112)) < alpha)
       continue;
 
     makeMoveA(node, move);
@@ -4776,7 +4778,7 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     // prune?
 
-    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 200 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
+    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 186 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
       continue;
 
     if (quickSee(turn, move) < 0)
@@ -4957,7 +4959,7 @@ function initSearch () {
 
   for (let p=0; p < MAX_PLY; p++) {
     for (let m=0; m < MAX_MOVES; m++) {
-      LMR_LOOKUP[(p << 8) + m] = (1 + p/5 + m/20) | 0;  // stride MAX_MOVES
+      LMR_LOOKUP[(p << 8) + m] = ((102 + Math.imul(p, 18) + Math.imul(m, 7)) / 100) | 0;  // in 1/100 plies. stride MAX_MOVES
     }
   }
 
