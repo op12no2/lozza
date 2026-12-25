@@ -63,6 +63,11 @@ const HISTORY_LMR_DIV   = 10303;  // a quiet's history changes its reduction by 
 
 const SE_DEPTH = 5;  // singular extensions from this depth
 
+const CORR_SIZE  = 16384;            // entries in each correction table, a power of 2
+const CORR_MASK  = CORR_SIZE - 1;
+const CORR_GRAIN = 256;              // a correction of 1 is stored as this
+const CORR_MAX   = 32 * CORR_GRAIN;  // limit of a table entry
+
 const CONT_SIZE = 768;                    // 12 pieces x 64 squares, see HMAP
 const CONT_NONE = CONT_SIZE * CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
 
@@ -839,6 +844,13 @@ let bCount = 0;
 let loHash = 0;
 let hiHash = 0;
 
+// Keys of parts of the position for the correction history (see corrHist), kept up to
+// date in the same places as the hash: 0 the pawns of both sides, 1 the other white
+// pieces, 2 the other black pieces. CORR_KEY says which one a piece belongs to.
+
+const corrKeys = new Int32Array(3);
+const CORR_KEY = new Int32Array([0, 0,1,1,1,1,1, 0,0, 0,2,2,2,2,2, 0]);
+
 let repLo = 0;
 let repHi = 0;
 
@@ -876,6 +888,10 @@ function position (bd, turn, rights, ep, moves) {  // @types bd:str turn:str rig
 
   loHash = 0;
   hiHash = 0;
+
+  corrKeys[0] = 0;
+  corrKeys[1] = 0;
+  corrKeys[2] = 0;
 
   //{{{  turn
 
@@ -973,6 +989,7 @@ function position (bd, turn, rights, ep, moves) {  // @types bd:str turn:str rig
 
         loHash ^= loObjPieces[(obj << 8) + sq];
         hiHash ^= hiObjPieces[(obj << 8) + sq];
+        corrKeys[CORR_KEY[obj]] ^= loObjPieces[(obj << 8) + sq];
 
         sq++;
       }
@@ -1360,9 +1377,11 @@ function makeMoveA (node, move) {
 
   loHash ^= loObjPieces[(frObj << 8) + fr];
   hiHash ^= hiObjPieces[(frObj << 8) + fr];
+  corrKeys[CORR_KEY[frObj]] ^= loObjPieces[(frObj << 8) + fr];
 
   loHash ^= loObjPieces[(frObj << 8) + to];
   hiHash ^= hiObjPieces[(frObj << 8) + to];
+  corrKeys[CORR_KEY[frObj]] ^= loObjPieces[(frObj << 8) + to];
 
   wbList[frCol >>> 3][node.frZ] = to;
 
@@ -1389,6 +1408,7 @@ function makeMoveA (node, move) {
 
     loHash ^= loObjPieces[(toObj << 8) + to];
     hiHash ^= hiObjPieces[(toObj << 8) + to];
+    corrKeys[CORR_KEY[toObj]] ^= loObjPieces[(toObj << 8) + to];
 
     if (toCol === WHITE) {
 
@@ -1473,6 +1493,7 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(B_PAWN << 8) + ep];
         hiHash ^= hiObjPieces[(B_PAWN << 8) + ep];
+        corrKeys[CORR_KEY[B_PAWN]] ^= loObjPieces[(B_PAWN << 8) + ep];
 
         bCounts[PAWN]--;
         bCount--;
@@ -1492,8 +1513,10 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(W_PAWN << 8) + to];
         hiHash ^= hiObjPieces[(W_PAWN << 8) + to];
+        corrKeys[CORR_KEY[W_PAWN]] ^= loObjPieces[(W_PAWN << 8) + to];
         loHash ^= loObjPieces[((WHITE|pro) << 8) + to];
         hiHash ^= hiObjPieces[((WHITE|pro) << 8) + to];
+        corrKeys[CORR_KEY[(WHITE|pro)]] ^= loObjPieces[((WHITE|pro) << 8) + to];
 
         wCounts[PAWN]--;
         wCounts[pro]++;
@@ -1519,8 +1542,10 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(W_ROOK << 8) + H1];
         hiHash ^= hiObjPieces[(W_ROOK << 8) + H1];
+        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + H1];
         loHash ^= loObjPieces[(W_ROOK << 8) + F1];
         hiHash ^= hiObjPieces[(W_ROOK << 8) + F1];
+        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + F1];
 
       }
 
@@ -1543,8 +1568,10 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(W_ROOK << 8) + A1];
         hiHash ^= hiObjPieces[(W_ROOK << 8) + A1];
+        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + A1];
         loHash ^= loObjPieces[(W_ROOK << 8) + D1];
         hiHash ^= hiObjPieces[(W_ROOK << 8) + D1];
+        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + D1];
 
       }
     }
@@ -1586,6 +1613,7 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(W_PAWN << 8) + ep];
         hiHash ^= hiObjPieces[(W_PAWN << 8) + ep];
+        corrKeys[CORR_KEY[W_PAWN]] ^= loObjPieces[(W_PAWN << 8) + ep];
 
         wCounts[PAWN]--;
         wCount--;
@@ -1605,8 +1633,10 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(B_PAWN << 8) + to];
         hiHash ^= hiObjPieces[(B_PAWN << 8) + to];
+        corrKeys[CORR_KEY[B_PAWN]] ^= loObjPieces[(B_PAWN << 8) + to];
         loHash ^= loObjPieces[((pro|BLACK) << 8) + to];
         hiHash ^= hiObjPieces[((pro|BLACK) << 8) + to];
+        corrKeys[CORR_KEY[(pro|BLACK)]] ^= loObjPieces[((pro|BLACK) << 8) + to];
 
         bCounts[PAWN]--;
         bCounts[pro]++;
@@ -1632,8 +1662,10 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(B_ROOK << 8) + H8];
         hiHash ^= hiObjPieces[(B_ROOK << 8) + H8];
+        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + H8];
         loHash ^= loObjPieces[(B_ROOK << 8) + F8];
         hiHash ^= hiObjPieces[(B_ROOK << 8) + F8];
+        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + F8];
 
       }
 
@@ -1656,8 +1688,10 @@ function makeMoveA (node, move) {
 
         loHash ^= loObjPieces[(B_ROOK << 8) + A8];
         hiHash ^= hiObjPieces[(B_ROOK << 8) + A8];
+        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + A8];
         loHash ^= loObjPieces[(B_ROOK << 8) + D8];
         hiHash ^= hiObjPieces[(B_ROOK << 8) + D8];
+        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + D8];
 
       }
 
@@ -2069,6 +2103,9 @@ function nodeStruct () {
   this.repHi  = 0;
   this.loHash = 0;
   this.hiHash = 0;
+  this.corr0  = 0;  // corrKeys
+  this.corr1  = 0;
+  this.corr2  = 0;
 
   this.acc1     = 0;  // offsets of this node's accumulators in net_acc, see initNodes() and the net fold
   this.acc2     = 0;
@@ -2121,6 +2158,9 @@ function cache (node) {
   node.repHi  = repHi;
   node.loHash = loHash;
   node.hiHash = hiHash;
+  node.corr0  = corrKeys[0];
+  node.corr1  = corrKeys[1];
+  node.corr2  = corrKeys[2];
 
 }
 
@@ -2135,6 +2175,10 @@ function uncacheA (node) {
   repHi    = node.repHi;
   loHash   = node.loHash;
   hiHash   = node.hiHash;
+
+  corrKeys[0] = node.corr0;
+  corrKeys[1] = node.corr1;
+  corrKeys[2] = node.corr2;
 
 }
 
@@ -2438,6 +2482,7 @@ function newGame() {
   ttInit();
   objHistory.fill(0);
   contHistory.fill(0);
+  corrHist.fill(0);
 
 }
 
@@ -3675,6 +3720,44 @@ function updateHistory (node, depth, bestMove) {
 
 }
 
+// Correction history
+//
+// The static eval tends to be wrong in the same direction for positions that share a
+// pawn structure, or that share the pieces of one side. For each side to move there is
+// a table for each of the three keys in corrKeys, holding a running average of how far
+// the search score was from the static eval (in units of 1/CORR_GRAIN). The sum of the
+// three entries for a position is added to its static eval.
+
+const corrHist = new Int16Array(2 * 3 * CORR_SIZE);
+
+function corrGet (turn) {
+
+  const base = Math.imul(turn >>> 3, 3 * CORR_SIZE);
+
+  const sum = corrHist[base                 + (corrKeys[0] & CORR_MASK)]
+            + corrHist[base + CORR_SIZE     + (corrKeys[1] & CORR_MASK)]
+            + corrHist[base + 2 * CORR_SIZE + (corrKeys[2] & CORR_MASK)];
+
+  return (sum / CORR_GRAIN) | 0;
+
+}
+
+// diff is the search score minus the (corrected) static eval. Deeper searches count for more.
+
+function corrUpdate (turn, depth, diff) {
+
+  const base   = Math.imul(turn >>> 3, 3 * CORR_SIZE);
+  const weight = Math.min(depth + 1, 16);
+  const target = Math.imul(Math.imul(diff, CORR_GRAIN), weight);
+
+  for (let i=0; i < 3; i++) {
+    const idx = base + Math.imul(i, CORR_SIZE) + (corrKeys[i] & CORR_MASK);
+    const v   = ((Math.imul(corrHist[idx], 256 - weight) + target) / 256) | 0;
+    corrHist[idx] = Math.max(Math.min(v, CORR_MAX), -CORR_MAX);
+  }
+
+}
+
 //}}}
 
 //}}}
@@ -4262,7 +4345,10 @@ function rootSearch (node, depth, turn, alpha, beta) {
   score = ttGet(node, depth, alpha, beta);  // load hash move and hash eval
 
   node.inCheck = inCheck;
-  node.ev      = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+
+  const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+
+  node.ev = rawEv + corrGet(turn);  // see corrHist
 
   cache(node);
   genMoves(node, turn);
@@ -4350,7 +4436,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
           if (rootNumExcluded === 0)
-            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, node.ev);
+            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
           return bestScore;
         }
       }
@@ -4378,11 +4464,11 @@ function rootSearch (node, depth, turn, alpha, beta) {
   }
 
   if (bestScore > oAlpha) {
-    ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, node.ev);
+    ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     return bestScore;
   }
   else {
-    ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, node.ev);
+    ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     return bestScore;
   }
 
@@ -4462,7 +4548,8 @@ function search (node, depth, turn, alpha, beta) {
   let R = 0;
   let E = 0;
 
-  const ev = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+  const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+  const ev    = rawEv + corrGet(turn);  // see corrHist; the hash table keeps rawEv
 
   // improving
 
@@ -4687,8 +4774,11 @@ function search (node, depth, turn, alpha, beta) {
           addKiller(node, bestScore, bestMove);
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
-          if (excluded === 0)
-            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
+          if (excluded === 0) {
+            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+            if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && bestScore > ev && bestScore < MINMATE)
+              corrUpdate(turn, depth, bestScore - ev);
+          }
           return bestScore;
         }
       }
@@ -4721,12 +4811,19 @@ function search (node, depth, turn, alpha, beta) {
   if (excluded !== 0)
     return bestScore;
 
+  // The search score says how wrong the static eval was, unless the best move wins
+  // material or the score is only a bound on the wrong side of the eval.
+
   if (bestScore > oAlpha) {
-    ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
+    ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+    if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && Math.abs(bestScore) < MINMATE)
+      corrUpdate(turn, depth, bestScore - ev);
     return bestScore;
   }
   else {
-    ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, ev);
+    ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+    if (inCheck === 0 && bestScore < ev && bestScore > -MINMATE)
+      corrUpdate(turn, depth, bestScore - ev);
     return bestScore;
   }
 
@@ -4757,7 +4854,8 @@ function qSearch (node, depth, turn, alpha, beta) {
   if (score !== TTSCORE_UNKNOWN)
     return score;
 
-  const ev = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+  const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+  const ev    = rawEv + corrGet(turn);  // see corrHist; the hash table keeps rawEv
 
   if (ev >= beta)
     return ev;
@@ -4810,14 +4908,14 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     if (score > alpha) {
       if (score >= beta) {
-        ttPut(TT_BETA, 0, beta, 0, node.ply, alpha, beta, ev);
+        ttPut(TT_BETA, 0, beta, 0, node.ply, alpha, beta, rawEv);
         return score;
       }
       alpha = score;
     }
   }
 
-  ttPut(TT_ALPHA, 0, alpha, 0, node.ply, alpha, beta, ev);
+  ttPut(TT_ALPHA, 0, alpha, 0, node.ply, alpha, beta, rawEv);
 
   return alpha;
 
