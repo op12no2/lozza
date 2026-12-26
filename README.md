@@ -63,6 +63,7 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 | `setoption name Hash value <mb>` | `o` | UCI | Transposition table size in MB (default 16, min 1, max 1024). |
 | `setoption name MultiPV value <n>` | `o` | UCI | Number of principal variations to report (default 1, min 1, max 10). |
 | `setoption name Threads value <n>` | `o` | UCI | Number of search threads (default 1, min 1, max 256). Binaries only, after 12.0. |
+| `setoption name UCI_Chess960 value <true\|false>` | `o` | UCI | Chess960 (Fischer random) castling (default false): castling moves are sent and read as king takes rook, e.g. `e1h1`. Castling rights in a FEN can be `KQkq` or rook files (`HAha`) in either mode. After 12.0. |
 | `setoption name Temperature value <n>` | `o` | UCI | Play a random move, favouring the better ones, for variety or a weaker opponent (default 0 = off, max 1000). See below. |
 | `position startpos [moves <m1> <m2> ...]` | `p` | UCI | Set up the start position, then play the moves. |
 | `position fen <fen> [moves <m1> <m2> ...]` | `p` | UCI | Set up a FEN position, then play the moves. The FEN move counters are ignored. |

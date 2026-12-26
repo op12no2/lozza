@@ -172,11 +172,6 @@ const SQA6 = 50,  SQB6 = 51,  SQC6 = 52,  SQD6 = 53,  SQE6 = 54,  SQF6 = 55,  SQ
 const SQA7 = 38,  SQB7 = 39,  SQC7 = 40,  SQD7 = 41,  SQE7 = 42,  SQF7 = 43,  SQG7 = 44,  SQH7 = 45;
 const SQA8 = 26,  SQB8 = 27,  SQC8 = 28,  SQD8 = 29,  SQE8 = 30,  SQF8 = 31,  SQG8 = 32,  SQH8 = 33;
 
-const MOVE_E1G1 = MOVE_CASTLE_MASK | (W_KING << MOVE_FROBJ_BITS) | (E1 << MOVE_FR_BITS) | G1;
-const MOVE_E1C1 = MOVE_CASTLE_MASK | (W_KING << MOVE_FROBJ_BITS) | (E1 << MOVE_FR_BITS) | C1;
-const MOVE_E8G8 = MOVE_CASTLE_MASK | (B_KING << MOVE_FROBJ_BITS) | (E8 << MOVE_FR_BITS) | G8;
-const MOVE_E8C8 = MOVE_CASTLE_MASK | (B_KING << MOVE_FROBJ_BITS) | (E8 << MOVE_FR_BITS) | C8;
-
 const QPRO = (QUEEN-2)  << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
 const RPRO = (ROOK-2)   << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
 const BPRO = (BISHOP-2) << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
@@ -189,20 +184,14 @@ const BLACK_RIGHTS_QUEEN = 0x00000008;
 const WHITE_RIGHTS       = WHITE_RIGHTS_QUEEN | WHITE_RIGHTS_KING;
 const BLACK_RIGHTS       = BLACK_RIGHTS_QUEEN | BLACK_RIGHTS_KING;
 
-const MASK_RIGHTS = new Int8Array([
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, ~8, 15, 15, 15, ~12,15, 15, ~4, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, ~2, 15, 15, 15, ~3, 15, 15, ~1, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
-]);
+// Castling. The four rights are numbered 0 to 3 in the order of the bits above: white king
+// side, white queen side, black king side, black queen side. The king and rook always end
+// up on the squares below, but in FRC (Chess960) they can start on other files than e, a
+// and h, so position() records where they start: see castleKingFr etc. in the board fold.
+// A castling move is the king's move to its final square with MOVE_CASTLE_MASK set.
+
+const CASTLE_KING_TO = new Uint8Array([116, 112, 32, 28]);  // G1 C1 G8 C8
+const CASTLE_ROOK_TO = new Uint8Array([115, 113, 31, 29]);  // F1 D1 F8 D8
 
 const RANK_VECTOR = new Uint8Array([0,1,2,2,4,5,6]);  // for move sorting
 
@@ -830,6 +819,17 @@ let bdTurn   = 0;
 let bdRights = 0;
 let bdEp     = 0;
 
+// Castling, set up by position() for each right that the position has (see CASTLE_KING_TO).
+
+const castleKingFr = new Uint8Array(4);    // where the king starts
+const castleRookFr = new Uint8Array(4);    // where the rook starts
+const castleLo     = new Uint8Array(4);    // the squares from Lo to Hi must be empty,
+const castleHi     = new Uint8Array(4);    // apart from the king and the rook
+const castleMove   = new Int32Array(4);    // the move
+const MASK_RIGHTS  = new Int8Array(144);   // the rights that are left after a move from or to a square
+
+let uciChess960 = 0;  // the UCI_Chess960 option: castling is sent and read as king takes rook
+
 const wList = new Uint8Array(16);
 const bList = new Uint8Array(16);
 
@@ -903,24 +903,6 @@ function position (bd, turn, rights, ep, moves) {  // @types bd:str turn:str rig
     loHash ^= loTurn;
     hiHash ^= hiTurn;
   }
-  //}}}
-  //{{{  rights
-
-  bdRights = 0;
-
-  for (let i=0; i < rights.length; i++) {
-
-    var ch = rights.charAt(i);
-
-    if (ch == 'K') bdRights |= WHITE_RIGHTS_KING;
-    if (ch == 'Q') bdRights |= WHITE_RIGHTS_QUEEN;
-    if (ch == 'k') bdRights |= BLACK_RIGHTS_KING;
-    if (ch == 'q') bdRights |= BLACK_RIGHTS_QUEEN;
-  }
-
-  loHash ^= loRights[bdRights];
-  hiHash ^= hiRights[bdRights];
-
   //}}}
   //{{{  board
   bdB.fill(EDGE);
@@ -1004,6 +986,71 @@ function position (bd, turn, rights, ep, moves) {  // @types bd:str turn:str rig
     }
 
   }
+
+  //}}}
+  //{{{  rights
+  //
+  // K, Q, k and q are the outermost rook on that side of the king, which is the h or a
+  // rook in standard chess (and X-FEN in FRC). A file letter is the rook on that file,
+  // A-H for white and a-h for black (Shredder-FEN, for FRC). A right is ignored if the
+  // king is not on its back rank or the rook is not there.
+
+  bdRights = 0;
+
+  MASK_RIGHTS.fill(15);
+
+  for (let i=0; i < rights.length; i++) {
+
+    const code   = rights.charCodeAt(i);
+    const col    = code < 97 ? WHITE : BLACK;         // upper case is white
+    const letter = code < 97 ? code + 32 : code;      // in lower case
+    const kingSq = col === WHITE ? wList[0] : bList[0];
+    const a      = col === WHITE ? A1 : A8;           // the a file square of the back rank
+    const rook   = ROOK | col;
+
+    if (kingSq < a || kingSq > a + 7)
+      continue;
+
+    let rookSq = 0;
+
+    if (letter === 107) {                             // k
+      for (let sq = a + 7; sq > kingSq && rookSq === 0; sq--)
+        if (bdB[sq] === rook)
+          rookSq = sq;
+    }
+
+    else if (letter === 113) {                        // q
+      for (let sq = a; sq < kingSq && rookSq === 0; sq++)
+        if (bdB[sq] === rook)
+          rookSq = sq;
+    }
+
+    else if (letter >= 97 && letter <= 104) {         // a to h
+      if (bdB[a + letter - 97] === rook)
+        rookSq = a + letter - 97;
+    }
+
+    if (rookSq === 0)
+      continue;
+
+    const side   = (col === WHITE ? 0 : 2) + (rookSq > kingSq ? 0 : 1);
+    const kingTo = CASTLE_KING_TO[side];
+    const rookTo = CASTLE_ROOK_TO[side];
+
+    bdRights |= 1 << side;
+
+    castleKingFr[side] = kingSq;
+    castleRookFr[side] = rookSq;
+    castleLo[side]     = Math.min(Math.min(kingSq, rookSq), Math.min(kingTo, rookTo));
+    castleHi[side]     = Math.max(Math.max(kingSq, rookSq), Math.max(kingTo, rookTo));
+    castleMove[side]   = MOVE_CASTLE_MASK | ((KING | col) << MOVE_FROBJ_BITS) | (kingSq << MOVE_FR_BITS) | kingTo;
+
+    MASK_RIGHTS[kingSq] &= col === WHITE ? ~WHITE_RIGHTS : ~BLACK_RIGHTS;  // a king move loses both
+    MASK_RIGHTS[rookSq] &= ~(1 << side);
+  }
+
+  loHash ^= loRights[bdRights];
+  hiHash ^= hiRights[bdRights];
 
   //}}}
   //{{{  ep
@@ -1348,6 +1395,56 @@ function flipFen (fen) {  // @types fen:str
 //}}}
 //{{{  makeMoveA
 
+function castleSide (kingTo) {
+
+  return kingTo === G1 ? 0 : kingTo === C1 ? 1 : kingTo === G8 ? 2 : 3;
+
+}
+
+// The rook's half of castling. makeMoveA() has already moved the king from fr to to like
+// any other piece. In FRC the squares can overlap: the king may have landed on the rook
+// (node.toZ is then the rook's place in the piece list) or not have moved at all, the
+// rook may land where the king was, and the rook may already be where it is going.
+
+function makeCastle (node, fr, to, col) {
+
+  const b = bdB;
+  const z = bdZ;
+
+  const side   = castleSide(to);
+  const rook   = ROOK | col;
+  const rookFr = castleRookFr[side];
+  const rookTo = CASTLE_ROOK_TO[side];
+  const rookZ  = rookFr === to ? node.toZ : z[rookFr];
+  const child  = node.childNode;
+
+  child.ueType  = UE_CASTLE;
+  child.ueArgs0 = KING | col;
+  child.ueArgs1 = fr;
+  child.ueArgs2 = to;
+  child.ueArgs3 = rook;
+  child.ueArgs4 = rookFr;
+  child.ueArgs5 = rookTo;
+
+  if (rookFr !== to) {
+    b[rookFr] = 0;
+    z[rookFr] = NO_Z;
+  }
+
+  b[rookTo] = rook;
+  z[rookTo] = rookZ;
+
+  wbList[col >>> 3][rookZ] = rookTo;
+
+  loHash ^= loObjPieces[(rook << 8) + rookFr];
+  hiHash ^= hiObjPieces[(rook << 8) + rookFr];
+  corrKeys[CORR_KEY[rook]] ^= loObjPieces[(rook << 8) + rookFr];
+  loHash ^= loObjPieces[(rook << 8) + rookTo];
+  hiHash ^= hiObjPieces[(rook << 8) + rookTo];
+  corrKeys[CORR_KEY[rook]] ^= loObjPieces[(rook << 8) + rookTo];
+
+}
+
 function makeMoveA (node, move) {
 
   const b = bdB;
@@ -1523,57 +1620,8 @@ function makeMoveA (node, move) {
 
       }
 
-      else if (move === MOVE_E1G1) {
-
-        child.ueType = UE_CASTLE;
-        child.ueArgs0 = W_KING;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = W_ROOK;
-        child.ueArgs4 = H1;
-        child.ueArgs5 = F1;
-
-        b[H1] = 0;
-        b[F1] = W_ROOK;
-        z[F1] = z[H1];
-        z[H1] = NO_Z;
-
-        wList[z[F1]] = F1;
-
-        loHash ^= loObjPieces[(W_ROOK << 8) + H1];
-        hiHash ^= hiObjPieces[(W_ROOK << 8) + H1];
-        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + H1];
-        loHash ^= loObjPieces[(W_ROOK << 8) + F1];
-        hiHash ^= hiObjPieces[(W_ROOK << 8) + F1];
-        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + F1];
-
-      }
-
-      else if (move === MOVE_E1C1) {
-
-        child.ueType = UE_CASTLE;
-        child.ueArgs0 = W_KING;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = W_ROOK;
-        child.ueArgs4 = A1;
-        child.ueArgs5 = D1;
-
-        b[A1] = 0;
-        b[D1] = W_ROOK;
-        z[D1] = z[A1];
-        z[A1] = NO_Z;
-
-        wList[z[D1]] = D1;
-
-        loHash ^= loObjPieces[(W_ROOK << 8) + A1];
-        hiHash ^= hiObjPieces[(W_ROOK << 8) + A1];
-        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + A1];
-        loHash ^= loObjPieces[(W_ROOK << 8) + D1];
-        hiHash ^= hiObjPieces[(W_ROOK << 8) + D1];
-        corrKeys[CORR_KEY[W_ROOK]] ^= loObjPieces[(W_ROOK << 8) + D1];
-
-      }
+      else if ((move & MOVE_CASTLE_MASK) !== 0)
+        makeCastle(node, fr, to, WHITE);
     }
 
     else {
@@ -1643,57 +1691,8 @@ function makeMoveA (node, move) {
 
       }
 
-      else if (move === MOVE_E8G8) {
-
-        child.ueType = UE_CASTLE;
-        child.ueArgs0 = B_KING;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = B_ROOK;
-        child.ueArgs4 = H8;
-        child.ueArgs5 = F8;
-
-        b[H8] = 0;
-        b[F8] = B_ROOK;
-        z[F8] = z[H8];
-        z[H8] = NO_Z;
-
-        bList[z[F8]] = F8;
-
-        loHash ^= loObjPieces[(B_ROOK << 8) + H8];
-        hiHash ^= hiObjPieces[(B_ROOK << 8) + H8];
-        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + H8];
-        loHash ^= loObjPieces[(B_ROOK << 8) + F8];
-        hiHash ^= hiObjPieces[(B_ROOK << 8) + F8];
-        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + F8];
-
-      }
-
-      else if (move === MOVE_E8C8) {
-
-        child.ueType = UE_CASTLE;
-        child.ueArgs0 = B_KING;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = B_ROOK;
-        child.ueArgs4 = A8;
-        child.ueArgs5 = D8;
-
-        b[A8] = 0;
-        b[D8] = B_ROOK;
-        z[D8] = z[A8];
-        z[A8] = NO_Z;
-
-        bList[z[D8]] = D8;
-
-        loHash ^= loObjPieces[(B_ROOK << 8) + A8];
-        hiHash ^= hiObjPieces[(B_ROOK << 8) + A8];
-        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + A8];
-        loHash ^= loObjPieces[(B_ROOK << 8) + D8];
-        hiHash ^= hiObjPieces[(B_ROOK << 8) + D8];
-        corrKeys[CORR_KEY[B_ROOK]] ^= loObjPieces[(B_ROOK << 8) + D8];
-
-      }
+      else if ((move & MOVE_CASTLE_MASK) !== 0)
+        makeCastle(node, fr, to, BLACK);
 
     }
 
@@ -1737,6 +1736,32 @@ function unmakeMove (node, move) {
   const toObj = (move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS;
   const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
   const frCol = frObj & COLOR_MASK;
+
+  if ((move & MOVE_CASTLE_MASK) !== 0) {
+    // castling: lift the king and the rook, then put them back. done apart from the
+    // other moves because in FRC the squares can overlap, see makeCastle()
+
+    const side   = castleSide(to);
+    const rookFr = castleRookFr[side];
+    const rookTo = CASTLE_ROOK_TO[side];
+    const rookZ  = z[rookTo];
+    const list   = wbList[frCol >>> 3];
+
+    b[to]     = 0;
+    z[to]     = NO_Z;
+    b[rookTo] = 0;
+    z[rookTo] = NO_Z;
+
+    b[fr]     = frObj;
+    z[fr]     = node.frZ;
+    b[rookFr] = ROOK | frCol;
+    z[rookFr] = rookZ;
+
+    list[node.frZ] = fr;
+    list[rookZ]    = rookFr;
+
+    return;
+  }
 
   b[fr] = frObj;
   b[to] = toObj;
@@ -1799,25 +1824,6 @@ function unmakeMove (node, move) {
 
       }
 
-      else if (move === MOVE_E1G1) {
-
-        b[H1] = W_ROOK;
-        b[F1] = 0;
-        z[H1] = z[F1];
-        z[F1] = NO_Z;
-
-        wList[z[H1]] = H1;
-      }
-
-      else if (move === MOVE_E1C1) {
-
-        b[A1] = W_ROOK;
-        b[D1] = 0;
-        z[A1] = z[D1];
-        z[D1] = NO_Z;
-
-        wList[z[A1]] = A1;
-      }
     }
 
     else {
@@ -1844,25 +1850,6 @@ function unmakeMove (node, move) {
 
       }
 
-      else if (move === MOVE_E8G8) {
-
-        b[H8] = B_ROOK;
-        b[F8] = 0;
-        z[H8] = z[F8];
-        z[F8] = NO_Z;
-
-        bList[z[H8]] = H8;
-      }
-
-      else if (move === MOVE_E8C8) {
-
-        b[A8] = B_ROOK;
-        b[D8] = 0;
-        z[A8] = z[D8];
-        z[D8] = NO_Z;
-
-        bList[z[A8]] = A8;
-      }
     }
 
   }
@@ -2464,7 +2451,7 @@ function ttValidate (move) {
   const to    = (move & MOVE_TO_MASK   ) >>> MOVE_TO_BITS;
   const toObj = (move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS;
 
-  if (b[to] !== toObj)
+  if (b[to] !== toObj && (move & MOVE_CASTLE_MASK) === 0)  // in FRC the king can castle onto its rook, or not move
     return 0;
 
   return 1;
@@ -2504,12 +2491,63 @@ function formatMove (move) {
 
     moveStr = COORDS[fr] + COORDS[to];
 
+    if (uciChess960 !== 0 && (move & MOVE_CASTLE_MASK) !== 0)
+      moveStr = COORDS[fr] + COORDS[castleRookFr[castleSide(to)]];  // king takes rook
+
     if ((move & MOVE_PROMOTE_MASK) !== 0)
       moveStr = moveStr + PROMOTES[(move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS];
 
   }
 
   return moveStr;
+
+}
+
+//}}}
+//{{{  canCastle
+//
+// Can the side with this right (0 to 3, see CASTLE_KING_TO) castle now? It has the right
+// and is not in check. byCol is the other side. Written for FRC, where the king and rook
+// can start anywhere on the back rank; standard chess is the same test.
+//
+// - Every square the king or rook crosses or lands on must be empty, apart from the two
+//   of them. Those squares are one unbroken run, castleLo to castleHi.
+// - The king cannot cross an attacked square or go next to the other king. Whether the
+//   square it lands on is attacked is found out after the move is made, like any other
+//   move, which also covers the rook having uncovered an attack.
+
+function canCastle (side, byCol) {
+
+  const b = bdB;
+
+  const kingSq = castleKingFr[side];
+  const rookSq = castleRookFr[side];
+  const kingTo = CASTLE_KING_TO[side];
+  const hi     = castleHi[side];
+
+  for (let sq = castleLo[side]; sq <= hi; sq++)
+    if (b[sq] !== 0 && sq !== kingSq && sq !== rookSq)
+      return 0;
+
+  const theirKing = KING | byCol;
+  const rank2     = byCol === BLACK ? -12 : 12;   // from our back rank to the one in front of it
+  const step      = kingTo > kingSq ? 1 : -1;
+
+  let sq = kingSq;
+
+  while (sq !== kingTo) {
+
+    sq += step;
+
+    if (b[sq + rank2 - 1] === theirKing || b[sq + rank2] === theirKing || b[sq + rank2 + 1] === theirKing)
+      return 0;
+
+    if (sq !== kingTo && isAttacked(sq, byCol) !== 0)
+      return 0;
+
+  }
+
+  return 1;
 
 }
 
@@ -2544,11 +2582,11 @@ function genMoves (node, turn) {
 
     if (inCheck === 0 && rights !== 0) {
 
-      if (((rights & WHITE_RIGHTS_KING) !== 0) && b[F1] === 0 && b[G1] === 0 && b[SQG2] !== B_KING && b[SQH2] !== B_KING && isAttacked(F1,BLACK) === 0)
-        addCastle(node, MOVE_E1G1);
+      if ((rights & WHITE_RIGHTS_KING) !== 0 && canCastle(0, BLACK) !== 0)
+        addCastle(node, castleMove[0]);
 
-      if (((rights & WHITE_RIGHTS_QUEEN) !== 0) && b[B1] === 0 && b[C1] === 0 && b[D1] === 0 && b[SQB2] !== B_KING && b[SQC2] !== B_KING && isAttacked(D1,BLACK) === 0)
-        addCastle(node, MOVE_E1C1);
+      if ((rights & WHITE_RIGHTS_QUEEN) !== 0 && canCastle(1, BLACK) !== 0)
+        addCastle(node, castleMove[1]);
     }
 
   }
@@ -2569,11 +2607,11 @@ function genMoves (node, turn) {
 
     if (inCheck === 0 && rights !== 0) {
 
-      if (((rights & BLACK_RIGHTS_KING) !== 0) && b[F8] === 0 && b[G8] === 0 && b[SQG7] !== W_KING && b[SQH7] !== W_KING && isAttacked(F8,WHITE) === 0)
-        addCastle(node, MOVE_E8G8);
+      if ((rights & BLACK_RIGHTS_KING) !== 0 && canCastle(2, WHITE) !== 0)
+        addCastle(node, castleMove[2]);
 
-      if (((rights & BLACK_RIGHTS_QUEEN) !== 0) && b[B8] === 0 && b[C8] === 0 && b[D8] === 0 && b[SQB7] !== W_KING && b[SQC7] !== W_KING && isAttacked(D8,WHITE) === 0)
-        addCastle(node, MOVE_E8C8);
+      if ((rights & BLACK_RIGHTS_QUEEN) !== 0 && canCastle(3, WHITE) !== 0)
+        addCastle(node, castleMove[3]);
     }
 
   }
@@ -5046,7 +5084,27 @@ const PERFTFENS = [
   ['fen r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1   w kq   -  0 1', 6, 706045033, 'jvm-2     '],
   ['fen r6r/1P4P1/2kPPP2/8/8/3ppp2/1p4p1/R3K2R                  w KQ   -  0 1', 6, 975944981, 'ob5       '],
   ['fen 4k2r/6K1/8/8/8/8/8/8                                    b k    -  0 1', 4, 2219,      'castling-9'],
-  ['fen r3k3/2K5/8/8/8/8/8/8                                    b q    -  0 1', 4, 4999,      'castling-10']
+  ['fen r3k3/2K5/8/8/8/8/8/8                                    b q    -  0 1', 4, 4999,      'castling-10'],
+  ['fen bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR    w HFhf -  2 9', 5, 8146062,   'frc-1     '],
+  ['fen 2nnrbkr/p1qppppp/8/1ppb4/6PP/3PP3/PPP2P2/BQNNRBKR       w HEhe -  1 9', 5, 16253601,  'frc-2     '],
+  ['fen b1q1rrkb/pppppppp/3nn3/8/P7/1PPP4/4PPPP/BQNNRKRB        w GE   -  1 9', 5, 6417013,   'frc-3     '],
+  ['fen qbbnnrkr/2pp2pp/p7/1p2pp2/8/P3PP2/1PPP1KPP/QBBNNR1R     w hf   -  0 9', 5, 9183776,   'frc-4     '],
+  ['fen 1nbbnrkr/p1p1ppp1/3p4/1p3P1p/3Pq2P/8/PPP1P1P1/QNBBNRKR  w HFhf -  0 9', 5, 34030312,  'frc-5     '],
+  ['fen qnbnr1kr/ppp1b1pp/4p3/3p1p2/8/2NPP3/PPP1BPPP/QNB1R1KR   w HEhe -  1 9', 5, 24851983,  'frc-6     '],
+  ['fen q1bnrkr1/ppppp2p/2n2p2/4b1p1/2NP4/8/PPP1PPPP/QNB1RRKB   w ge   -  1 9', 5, 21093346,  'frc-7     '],
+  ['fen qbn1brkr/ppp1p1p1/2n4p/3p1p2/P7/6PP/QPPPPP2/1BNNBRKR    w HFhf -  0 9', 5, 13203304,  'frc-8     '],
+  ['fen 4k3/8/8/8/8/8/8/5KR1                                    w G    -  0 1', 4, 5689,      'frc-9     '],
+  ['fen 4k3/8/8/8/8/8/8/6KR                                     w H    -  0 1', 4, 5571,      'frc-10    '],
+  ['fen 4k3/8/8/8/8/8/8/RK6                                     w A    -  0 1', 4, 5549,      'frc-11    '],
+  ['fen 4k3/8/8/8/8/8/8/rR1K4                                   w B    -  0 1', 4, 18483,     'frc-12    '],
+  ['fen 4k3/8/8/8/8/8/8/1R1K2Rr                                 w BG   -  0 1', 4, 65933,     'frc-13    '],
+  ['fen 1rk2r2/8/8/8/8/8/8/1RK2R2                               w BFbf -  0 1', 4, 210648,    'frc-14    '],
+  ['fen rk5r/8/8/8/8/8/8/RK5R                                   w KQkq -  0 1', 4, 242723,    'frc-15    '],
+  ['fen r1k1r2q/p1ppp1pp/8/8/8/8/P1PPP1PP/R1K1R2Q               w KQkq -  0 1', 4, 285754,    'frc-16    '],
+  ['fen r1k2r1q/p1ppp1pp/8/8/8/8/P1PPP1PP/R1K2R1Q               w KQkq -  0 1', 4, 541480,    'frc-17    '],
+  ['fen 4r3/3k4/8/8/8/8/6PP/qR1K1R2                             w BF   -  0 1', 4, 405636,    'frc-18    '],
+  ['fen rkr5/8/8/8/8/8/8/RKR5                                   b KQkq -  0 1', 4, 138584,    'frc-19    '],
+  ['fen 4k3/8/8/8/8/8/8/1R1K2R1                                 w KQ   -  0 1', 4, 15869,     'frc-20    ']
 ];
 
 //}}}
@@ -5431,6 +5489,15 @@ function uciExec (commands, canYield) {
 
         }
 
+        else if (opt == 'uci_chess960') {
+
+          if (uciGetStr(tokens, 'value', 'false').toLowerCase() == 'true')
+            uciChess960 = 1;
+          else
+            uciChess960 = 0;
+
+        }
+
         break;
 
       }
@@ -5463,6 +5530,7 @@ function uciExec (commands, canYield) {
         uciSend('option name Hash type spin default', ttDefault, 'min 1 max 1024');
         uciSend('option name MultiPV type spin default 1 min 1 max', MAX_MULTIPV);
         uciSend('option name Temperature type spin default 0 min 0 max', MAX_TEMPERATURE);
+        uciSend('option name UCI_Chess960 type check default false');
         uciSend('uciok');
 
         break;
