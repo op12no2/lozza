@@ -426,6 +426,8 @@ function initPrng () {
 //}}}
 //{{{  net
 
+//{{{  constants
+
 const NET_WEIGHTS_FILE = '/home/xyzzy/lozza/nets/ob8_w1024/lozza-80/quantised.bin';
 
 const IMAP = new Uint32Array(15 * 256);  // piece+colour -> offset into the flat weights, see initNet()
@@ -468,6 +470,8 @@ const UE_PROMOTE   = 3;
 const UE_EPCAPTURE = 4;
 const UE_CASTLE    = 5;
 const UE_COPY      = 6;  // null move
+
+//}}}
 
 //{{{  getWeightsBuffer()
 
@@ -812,6 +816,8 @@ function initNet () {
 //}}}
 //{{{  board
 
+//{{{  data
+
 const bdB = new Uint8Array(144);    // pieces
 const bdZ = new Uint8Array(144);    // pointers to w|bList
 
@@ -859,6 +865,8 @@ const repHiHash = new Int32Array(1024);
 
 const ADJACENT = new Uint8Array(144);  // see initBoard()
 const ALIGNED  = Array.from({length: 144}, () => new Int8Array(144));  // see initBoard()
+
+//}}}
 
 //{{{  zobrist
 //
@@ -1183,7 +1191,7 @@ function isAttacked (to, byCol) {
 
   let fr;
 
-  // colour stuff
+  //{{{  colour stuff
 
   if (byCol === WHITE) {
 
@@ -1203,10 +1211,14 @@ function isAttacked (to, byCol) {
     var BQ = IS_BBQ;
   }
 
+  //}}}
+
   const knight = KNIGHT | byCol;
   const king   = KING   | byCol;
 
-  // knights
+  //{{{  jumpers
+
+  // kings implicitly handled by movegen rules
 
   if (b[to + -10] === knight) return 1;
   if (b[to + -23] === knight) return 1;
@@ -1216,8 +1228,8 @@ function isAttacked (to, byCol) {
   if (b[to +  23] === knight) return 1;
   if (b[to +  14] === knight) return 1;
   if (b[to +  25] === knight) return 1;
-
-  // queen, bishop, rook
+  //}}}
+  //{{{  sliders
 
   fr = to + 1;  while (b[fr] === 0) fr += 1;  if (RQ[b[fr]] !== 0) return 1;
   fr = to - 1;  while (b[fr] === 0) fr -= 1;  if (RQ[b[fr]] !== 0) return 1;
@@ -1227,6 +1239,7 @@ function isAttacked (to, byCol) {
   fr = to - 11; while (b[fr] === 0) fr -= 11; if (BQ[b[fr]] !== 0) return 1;
   fr = to + 13; while (b[fr] === 0) fr += 13; if (BQ[b[fr]] !== 0) return 1;
   fr = to - 13; while (b[fr] === 0) fr -= 13; if (BQ[b[fr]] !== 0) return 1;
+  //}}}
 
   return 0;
 
@@ -1237,8 +1250,13 @@ function isAttacked (to, byCol) {
 
 function isDraw () {
 
+  //{{{  50 move rule
+
   if (repHi - repLo >= 100)
     return 1;
+
+  //}}}
+  //{{{  reps
 
   for (let i=repHi-5; i >= repLo; i -= 2) {
 
@@ -1246,6 +1264,9 @@ function isDraw () {
       return 1;
 
   }
+
+  //}}}
+  //{{{  insufficient material
 
   const numPieces = wCount + bCount;
 
@@ -1261,6 +1282,8 @@ function isDraw () {
   if (numPieces === 3 && (wNumKnights !== 0 || wNumBishops !== 0 || bNumKnights !== 0 || bNumBishops !== 0))
     return 1;
 
+  //}}}
+
   return 0;
 
 }
@@ -1272,6 +1295,8 @@ function formatFen (turn) {
 
   var fen = '';
   var n   = 0;
+
+  //{{{  board
 
   for (var i=0; i < 8; i++) {
     for (var j=0; j < 8; j++) {
@@ -1295,10 +1320,16 @@ function formatFen (turn) {
       fen += '/';
   }
 
+  //}}}
+  //{{{  stm
+
   if (turn === WHITE)
     fen += ' w';
   else
     fen += ' b';
+
+  //}}}
+  //{{{  rights
 
   if (bdRights) {
     fen += ' ';
@@ -1311,13 +1342,20 @@ function formatFen (turn) {
     if (bdRights & BLACK_RIGHTS_QUEEN)
       fen += 'q';
   }
+
   else
     fen += ' -';
 
+  //}}}
+  //{{{  ep
+
   if (bdEp)
     fen += ' ' + COORDS[bdEp];
+
   else
     fen += ' -';
+
+  //}}}
 
   fen += ' 0 1';
 
@@ -1335,7 +1373,7 @@ function flipFen (fen) {  // @types fen:str
 
   const parts = fen.split(' ');
 
-  // board: reverse the rows and swap case
+  //{{{  board
 
   const rows = parts[0].split('/');
 
@@ -1359,11 +1397,13 @@ function flipFen (fen) {  // @types fen:str
       board += '/';
   }
 
-  // colour
+  //}}}
+  //{{{  stm
 
   const colour = parts[1] == 'w' ? 'b' : 'w';
 
-  // castling
+  //}}}
+  //{{{  rights
 
   let castling = '';
 
@@ -1381,25 +1421,33 @@ function flipFen (fen) {  // @types fen:str
       castling += ch;
   }
 
-  // ep
+  //}}}
+  //{{{  ep
 
   let ep = '-';
 
   if (parts[3] != '-')
     ep = parts[3].charAt(0) + (9 - parseInt(parts[3].charAt(1)));
 
+  //}}}
+
   return board + ' ' + colour + ' ' + castling + ' ' + ep + ' ' + parts[4] + ' ' + parts[5];
 
 }
 
 //}}}
-//{{{  makeMoveA
+//{{{  makeMoveA and helpers
+
+//{{{  castleSide
 
 function castleSide (kingTo) {
 
   return kingTo === G1 ? 0 : kingTo === C1 ? 1 : kingTo === G8 ? 2 : 3;
 
 }
+
+//}}}
+//{{{  makeCastle
 
 // The rook's half of castling. makeMoveA() has already moved the king from fr to to like
 // any other piece. In FRC the squares can overlap: the king may have landed on the rook
@@ -1445,6 +1493,9 @@ function makeCastle (node, fr, to, col) {
 
 }
 
+//}}}
+//{{{  makeMoveA
+
 function makeMoveA (node, move) {
 
   const b = bdB;
@@ -1461,7 +1512,7 @@ function makeMoveA (node, move) {
 
   child.accDirty = 1;
 
-  // slide piece
+  //{{{  slide piece
 
   b[fr] = 0;
   b[to] = frObj;
@@ -1482,7 +1533,8 @@ function makeMoveA (node, move) {
 
   wbList[frCol >>> 3][node.frZ] = to;
 
-  // clear rights?
+  //}}}
+  //{{{  clear rights
 
   if (bdRights !== 0) {
 
@@ -1496,9 +1548,10 @@ function makeMoveA (node, move) {
 
   }
 
-  // capture?
+  //}}}
 
   if (toObj !== 0) {
+    //{{{  capture and log it
 
     const toPiece = toObj & PIECE_MASK;
     const toCol   = toObj & COLOR_MASK;
@@ -1529,18 +1582,21 @@ function makeMoveA (node, move) {
     child.ueArgs2 = toObj;
     child.ueArgs3 = to;
 
+    //}}}
   }
 
   else {
+    //{{{  log move
 
     child.ueType = UE_MOVE;
     child.ueArgs0 = frObj;
     child.ueArgs1 = fr;
     child.ueArgs2 = to;
 
+    //}}}
   }
 
-  // reset EP
+  //{{{  reset ep
 
   loHash ^= loEP[bdEp];
   hiHash ^= hiEP[bdEp];
@@ -1549,15 +1605,18 @@ function makeMoveA (node, move) {
 
   loHash ^= loEP[bdEp];
   hiHash ^= hiEP[bdEp];
+  //}}}
 
   if ((move & MOVE_SPECIAL_MASK) !== 0) {
-    // ikky stuff
+    //{{{  ikky stuff
 
     if (frCol === WHITE) {
+      //{{{  white
 
       const ep = to + 12;
 
       if ((move & MOVE_EPMAKE_MASK) !== 0) {
+        //{{{  ep push
 
         child.ueType = UE_MOVE;
         child.ueArgs0 = frObj;
@@ -1571,9 +1630,12 @@ function makeMoveA (node, move) {
 
         loHash ^= loEP[bdEp];
         hiHash ^= hiEP[bdEp];
+
+        //}}}
       }
 
       else if ((move & MOVE_EPTAKE_MASK) !== 0) {
+        //{{{  ep
 
         child.ueType = UE_EPCAPTURE;
         child.ueArgs0 = frObj;
@@ -1594,9 +1656,12 @@ function makeMoveA (node, move) {
 
         bCounts[PAWN]--;
         bCount--;
+
+        //}}}
       }
 
       else if ((move & MOVE_PROMOTE_MASK) !== 0) {
+        //{{{  promote
 
         const pro = ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 2;  //NBRQ
         b[to]     = WHITE | pro;
@@ -1618,17 +1683,26 @@ function makeMoveA (node, move) {
         wCounts[PAWN]--;
         wCounts[pro]++;
 
+        //}}}
       }
 
       else if ((move & MOVE_CASTLE_MASK) !== 0)
+        //{{{  castle
+
         makeCastle(node, fr, to, WHITE);
+
+        //}}}
+
+      //}}}
     }
 
     else {
+      //{{{  black
 
       const ep = to - 12;
 
       if ((move & MOVE_EPMAKE_MASK) !== 0) {
+        //{{{  ep push
 
         child.ueType = UE_MOVE;
         child.ueArgs0 = frObj;
@@ -1642,9 +1716,12 @@ function makeMoveA (node, move) {
 
         loHash ^= loEP[bdEp];
         hiHash ^= hiEP[bdEp];
+
+        //}}}
       }
 
       else if ((move & MOVE_EPTAKE_MASK) !== 0) {
+        //{{{  ep
 
         child.ueType = UE_EPCAPTURE;
         child.ueArgs0 = frObj;
@@ -1665,9 +1742,12 @@ function makeMoveA (node, move) {
 
         wCounts[PAWN]--;
         wCount--;
+
+        //}}}
       }
 
       else if ((move & MOVE_PROMOTE_MASK) !== 0) {
+        //{{{  promote
 
         const pro = ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 2;  //NBRQ
         b[to]     = BLACK | pro;
@@ -1689,21 +1769,28 @@ function makeMoveA (node, move) {
         bCounts[PAWN]--;
         bCounts[pro]++;
 
+        //}}}
       }
 
       else if ((move & MOVE_CASTLE_MASK) !== 0)
+        //{{{  castle
+
         makeCastle(node, fr, to, BLACK);
 
-    }
+        //}}}
 
+      //}}}
+    }
+    //}}}
   }
 
-  // flip turn in hash
+  //{{{  flip turn in hash
 
   loHash ^= loTurn;
   hiHash ^= hiTurn;
 
-  // push rep hash
+  //}}}
+  //{{{  push rep hash
   //
   // Repetitions are cancelled by pawn moves, castling, captures, EP
   // and promotions; i.e. moves that are not reversible.  The nearest
@@ -1721,8 +1808,11 @@ function makeMoveA (node, move) {
   if ((move & (MOVE_SPECIAL_MASK | MOVE_TOOBJ_MASK)) || frPiece === PAWN)
     repLo = repHi;
 
+  //}}}
+
 }
 
+//}}}
 //}}}
 //{{{  unmakeMove
 
@@ -1942,7 +2032,7 @@ function boardCheck (node, turn) {
 
 function initBoard () {
 
-  // zobrist keys
+  //{{{  zob
 
   loTurn = twisterRand();
   hiTurn = twisterRand();
@@ -1962,14 +2052,16 @@ function initBoard () {
     hiEP[i] = twisterRand();
   }
 
-  // ADJACENT
+  //}}}
+  //{{{  ADJACENT
 
   ADJACENT[1]  = 1;
   ADJACENT[11] = 1;
   ADJACENT[12] = 1;
   ADJACENT[13] = 1;
 
-  // ALIGNED
+  //}}}
+  //{{{  ALIGNED
 
   for (var i=0; i < 144; i++) {
     ALIGNED[i].fill(EDGE);
@@ -2040,6 +2132,8 @@ function initBoard () {
     }
 
   }
+
+  //}}}
 
 }
 
@@ -2201,9 +2295,8 @@ function initNodes () {
 //}}}
 //}}}
 //{{{  tt
-
 //
-// The hash table is one Int32Array of buckets. A bucket is TT_SLOTS entries and an
+// The hash table is a flat Int32Array of buckets. A bucket is TT_SLOTS entries and an
 // entry is TT_WIDTH words (16 bytes), so a bucket is the size of a cache line.
 //
 //   word 0  the high word of the hash (the low word picks the bucket)
@@ -2211,7 +2304,7 @@ function initNodes () {
 //   word 2  score << 16 | eval, both int16
 //   word 3  age << 16 | type << 8 | depth, 0 when the entry is empty
 //
-// age is the number of the search that last used the entry, see ttNewSearch().
+// Age is the number of the search that last used the entry, see ttNewSearch().
 //
 
 const TT_WIDTH  = 4;                    // words in an entry
@@ -2504,6 +2597,7 @@ function formatMove (move) {
 }
 
 //}}}
+
 //{{{  canCastle
 //
 // Can the side with this right (0 to 3, see CASTLE_KING_TO) castle now? It has the right
@@ -2515,6 +2609,7 @@ function formatMove (move) {
 // - The king cannot cross an attacked square or go next to the other king. Whether the
 //   square it lands on is attacked is found out after the move is made, like any other
 //   move, which also covers the rook having uncovered an attack.
+//
 
 function canCastle (side, byCol) {
 
@@ -2552,835 +2647,7 @@ function canCastle (side, byCol) {
 }
 
 //}}}
-//{{{  genMoves
-function genMoves (node, turn) {
-
-  node.stage     = 0;
-  node.numMoves  = 0;
-  node.numMoves2 = 0;
-  node.numQuiets = 0;
-  node.next      = 0;
-
-  const b = bdB;
-  const inCheck = node.inCheck;
-
-  // colour based stuff
-
-  if (turn === WHITE) {
-
-    var offsetOrth  = -12;
-    var offsetDiag1 = -13;
-    var offsetDiag2 = -11;
-    var homeRank    = 2;
-    var promoteRank = 7;
-    var rights      = bdRights & WHITE_RIGHTS;
-    var pList       = wList;
-    var theirKingSq = bList[0];
-    var pCount      = wCount;
-    var CAPTURE     = IS_BNK;
-    var aligned     = ALIGNED[wList[0]];
-
-    if (inCheck === 0 && rights !== 0) {
-
-      if ((rights & WHITE_RIGHTS_KING) !== 0 && canCastle(0, BLACK) !== 0)
-        addCastle(node, castleMove[0]);
-
-      if ((rights & WHITE_RIGHTS_QUEEN) !== 0 && canCastle(1, BLACK) !== 0)
-        addCastle(node, castleMove[1]);
-    }
-
-  }
-
-  else {
-
-    var offsetOrth  = 12;
-    var offsetDiag1 = 13;
-    var offsetDiag2 = 11;
-    var homeRank    = 7;
-    var promoteRank = 2;
-    var rights      = bdRights & BLACK_RIGHTS;
-    var pList       = bList;
-    var theirKingSq = wList[0];
-    var pCount      = bCount;
-    var CAPTURE     = IS_WNK;
-    var aligned     = ALIGNED[bList[0]];
-
-    if (inCheck === 0 && rights !== 0) {
-
-      if ((rights & BLACK_RIGHTS_KING) !== 0 && canCastle(2, WHITE) !== 0)
-        addCastle(node, castleMove[2]);
-
-      if ((rights & BLACK_RIGHTS_QUEEN) !== 0 && canCastle(3, WHITE) !== 0)
-        addCastle(node, castleMove[3]);
-    }
-
-  }
-
-  let next   = 0;
-  let count  = 0;
-  let to     = 0;
-  let toObj  = 0;
-  let myMove = 0;
-
-  while (count < pCount) {
-
-    const fr = pList[next];
-    if (fr === 0) {
-      next++;
-      continue;
-    }
-
-    const frObj     = b[fr];
-    const frPiece   = frObj & PIECE_MASK;
-    const frMove    = (frObj << MOVE_FROBJ_BITS) | (fr << MOVE_FR_BITS);
-    const frRank    = RANK[fr];
-    const legalMask = inCheck === 0 && aligned[fr] === 0 ? MOVE_LEGAL_MASK : 0;
-
-    switch (frPiece) {
-      case 1: {
-        // P
-
-        // orth
-
-        to    = fr + offsetOrth;
-        toObj = b[to];
-
-        if (toObj === 0) {
-
-          if (frRank === promoteRank)
-            addPromotion(node, frMove | to | legalMask);
-
-          else {
-            addSlide(node, frMove | to | legalMask);
-
-            if (frRank === homeRank) {
-
-              to += offsetOrth;
-              if (b[to] === 0)
-                addSlide(node, frMove | to | MOVE_EPMAKE_MASK | legalMask);
-            }
-          }
-
-        }
-
-        // diag1
-
-        to    = fr + offsetDiag1;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addPromotion(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-          else
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addEPTake(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | MOVE_EPTAKE_MASK);
-
-        // diag2
-
-        to    = fr + offsetDiag2;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addPromotion(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-          else
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addEPTake(node, frMove | to | MOVE_EPTAKE_MASK);
-
-        break;
-
-      }
-      case 2: {
-        // N
-
-        myMove = frMove | legalMask;
-
-        to = fr + 25;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 25;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 23;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 23;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 14;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 14;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 10;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 10;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 3: {
-        // B
-
-        myMove = frMove | legalMask;
-
-        to = fr + 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 4: {
-        // R
-
-        myMove = frMove | legalMask;
-
-        to = fr + 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 5: {
-        // B
-
-        myMove = frMove | legalMask;
-
-        to = fr + 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        // R
-
-        myMove = frMove | legalMask;
-
-        to = fr + 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 6: {
-        // K
-
-        to = fr + 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr + 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr + 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr + 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        break;
-
-      }
-    }
-
-    next++;
-    count++
-
-  }
-}
-
-//}}}
-//{{{  genQMoves
-function genQMoves (node, turn) {
-
-  node.stage     = 0;
-  node.numMoves  = 0;
-  node.numMoves2 = 0;
-  node.next      = 0;
-
-  const b = bdB;
-
-  // colour based stuff
-
-  if (turn === WHITE) {
-
-    var offsetOrth  = -12;
-    var offsetDiag1 = -13;
-    var offsetDiag2 = -11;
-    var promoteRank = 7;
-    var pList       = wList;
-    var theirKingSq = bList[0];
-    var pCount      = wCount;
-    var CAPTURE     = IS_BNK;
-
-  }
-
-  else {
-
-    var offsetOrth  = 12;
-    var offsetDiag1 = 13;
-    var offsetDiag2 = 11;
-    var promoteRank = 2;
-    var pList       = bList;
-    var theirKingSq = wList[0];
-    var pCount      = bCount;
-    var CAPTURE     = IS_WNK;
-
-  }
-
-  let next  = 0;
-  let count = 0;
-  let to    = 0;
-  let toObj = 0;
-
-  while (count < pCount) {
-
-    const fr = pList[next];
-    if (fr === 0) {
-      next++;
-      continue;
-    }
-
-    const frObj   = b[fr];
-    const frPiece = frObj & PIECE_MASK;
-    const frMove  = (frObj << MOVE_FROBJ_BITS) | (fr << MOVE_FR_BITS);
-    const frRank  = RANK[fr];
-
-    switch (frPiece) {
-      case 1: {
-        // P
-
-        // orth
-
-        to    = fr + offsetOrth;
-        toObj = b[to];
-
-        if (toObj === 0) {
-
-          if (frRank === promoteRank)
-            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | to);
-
-        }
-
-        // diag1
-
-        to    = fr + offsetDiag1;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-          else
-            addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addQMove(node, MOVE_EPTAKE_MASK | frMove | to);
-
-        // diag2
-
-        to    = fr + offsetDiag2;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-          else
-            addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addQMove(node, MOVE_EPTAKE_MASK | frMove | to);
-
-        break;
-
-      }
-      case 2: {
-        // N
-
-        to = fr + 25;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 25;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 23;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 23;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 14;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 14;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 10;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 10;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 3: {
-        // B
-
-        to = fr + 11;
-        while (b[to] === 0)
-          to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 4: {
-        // R
-
-        to = fr + 1;
-        while (b[to] === 0)
-          to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 5: {
-        // B
-
-        to = fr + 11;
-        while (b[to] === 0)
-          to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        // R
-
-        to = fr + 1;
-        while (b[to] === 0)
-          to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-      case 6: {
-        // K
-
-        to = fr + 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-    }
-
-    next++;
-    count++
-  }
-
-}
-
-//}}}
-//{{{  iterator
-
-function getNextMove (node) {
-
-  switch (node.stage) {
-
-    case 0: {
-      // node.moves
-
-      if (node.next !== node.numMoves) {
-
-        let maxM = 0;
-
-        const moves = node.moves;
-        const ranks = node.ranks;
-        const next  = node.next;
-        const num   = node.numMoves;
-
-        let maxR = ranks[next];
-        let maxI = next;
-
-        for (let i=next+1; i < num; i++) {
-          if (ranks[i] > maxR) {
-            maxR = ranks[i];
-            maxI = i;
-          }
-        }
-
-        maxM = moves[maxI]
-
-        moves[maxI] = moves[next];
-        ranks[maxI] = ranks[next];
-
-        node.base = maxR;
-
-        node.next++;
-
-        return maxM;
-
-      }
-
-      else {
-
-        node.stage++;
-        node.next = 0;
-
-        rankSlides(node);
-
-      }
-
-    }
-
-    case 1: {
-      // node.moves2
-
-      if (node.next !== node.numMoves2) {
-
-        let maxM = 0;
-
-        const moves = node.moves2;
-        const ranks = node.ranks2;
-        const next  = node.next;
-        const num   = node.numMoves2;
-
-        let maxR = ranks[next];
-        let maxI = next;
-
-        for (let i=next+1; i < num; i++) {
-          if (ranks[i] > maxR) {
-            maxR = ranks[i];
-            maxI = i;
-          }
-        }
-
-        maxM = moves[maxI]
-
-        moves[maxI] = moves[next];
-        ranks[maxI] = ranks[next];
-
-        node.base = maxR;
-
-        node.next++;
-
-        return maxM;
-
-      }
-
-      else {
-
-        return 0;
-
-      }
-
-    }
-
-  }
-}
-
-function rankSlides (node) {
-
-  const c1 = node.prevBase;
-  const c2 = prev2Base(node);
-
-  for (let i=0; i < node.numMoves2; i++) {
-
-    const move  = node.moves2[i];
-    const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-    const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-
-    const fr          = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
-    const slideScores = SLIDE_SCORES[frObj];
-
-    node.ranks2[i] = BASE_HISSLIDE + getHistory(move, c1, c2) + slideScores[to] - slideScores[fr];
-
-  }
-}
+//{{{  addSlide
 
 function addSlide (node, move) {
 
@@ -3422,6 +2689,9 @@ function addSlide (node, move) {
 
 }
 
+//}}}
+//{{{  addCastle
+
 function addCastle (node, move) {
 
   const m = move & MOVE_CLEAN_MASK;
@@ -3462,6 +2732,9 @@ function addCastle (node, move) {
   }
 
 }
+
+//}}}
+//{{{  addCapture
 
 function addCapture (node, move) {
 
@@ -3523,6 +2796,9 @@ function addCapture (node, move) {
   }
 }
 
+//}}}
+//{{{  addPromotion
+
 function addPromotion (node, move) {
 
   const m = move & MOVE_CLEAN_MASK;
@@ -3565,6 +2841,9 @@ function addPromotion (node, move) {
 
 }
 
+//}}}
+//{{{  addEPTake
+
 function addEPTake (node, move) {
 
   const m = move & MOVE_CLEAN_MASK;
@@ -3580,6 +2859,9 @@ function addEPTake (node, move) {
   }
 
 }
+
+//}}}
+//{{{  addQMove
 
 function addQMove (node, move) {
 
@@ -3617,6 +2899,9 @@ function addQMove (node, move) {
 
 }
 
+//}}}
+//{{{  addQPromotion
+
 function addQPromotion (node, move) {
 
   addQMove (node, move | (QUEEN-2)  << MOVE_PROMAS_BITS);
@@ -3625,6 +2910,9 @@ function addQPromotion (node, move) {
   addQMove (node, move | (KNIGHT-2) << MOVE_PROMAS_BITS);
 
 }
+
+//}}}
+//{{{  addKiller
 
 function addKiller (node, score, move) {
 
@@ -3675,18 +2963,930 @@ function addKiller (node, score, move) {
 }
 
 //}}}
-//{{{  history
+//{{{  getNextMove
 
+function getNextMove (node) {
+
+  switch (node.stage) {
+
+    //{{{  node.moves
+
+    case 0: {
+
+      if (node.next !== node.numMoves) {
+
+        let maxM = 0;
+
+        const moves = node.moves;
+        const ranks = node.ranks;
+        const next  = node.next;
+        const num   = node.numMoves;
+
+        let maxR = ranks[next];
+        let maxI = next;
+
+        for (let i=next+1; i < num; i++) {
+          if (ranks[i] > maxR) {
+            maxR = ranks[i];
+            maxI = i;
+          }
+        }
+
+        maxM = moves[maxI]
+
+        moves[maxI] = moves[next];
+        ranks[maxI] = ranks[next];
+
+        node.base = maxR;
+
+        node.next++;
+
+        return maxM;
+
+      }
+
+      else {
+
+        node.stage++;
+        node.next = 0;
+
+        rankSlides(node);
+
+      }
+
+    }
+
+    //}}}
+    //{{{  node.moves2
+
+    case 1: {
+
+      if (node.next !== node.numMoves2) {
+
+        let maxM = 0;
+
+        const moves = node.moves2;
+        const ranks = node.ranks2;
+        const next  = node.next;
+        const num   = node.numMoves2;
+
+        let maxR = ranks[next];
+        let maxI = next;
+
+        for (let i=next+1; i < num; i++) {
+          if (ranks[i] > maxR) {
+            maxR = ranks[i];
+            maxI = i;
+          }
+        }
+
+        maxM = moves[maxI]
+
+        moves[maxI] = moves[next];
+        ranks[maxI] = ranks[next];
+
+        node.base = maxR;
+
+        node.next++;
+
+        return maxM;
+
+      }
+
+      else {
+
+        return 0;
+
+      }
+
+    }
+
+    //}}}
+
+  }
+}
+
+//}}}
+
+//{{{  genMoves
+
+function genMoves (node, turn) {
+
+  node.stage     = 0;
+  node.numMoves  = 0;
+  node.numMoves2 = 0;
+  node.numQuiets = 0;
+  node.next      = 0;
+
+  const b = bdB;
+  const inCheck = node.inCheck;
+
+  //{{{  colour stuff
+
+  if (turn === WHITE) {
+    //{{{  white
+
+    var offsetOrth  = -12;
+    var offsetDiag1 = -13;
+    var offsetDiag2 = -11;
+    var homeRank    = 2;
+    var promoteRank = 7;
+    var rights      = bdRights & WHITE_RIGHTS;
+    var pList       = wList;
+    var theirKingSq = bList[0];
+    var pCount      = wCount;
+    var CAPTURE     = IS_BNK;
+    var aligned     = ALIGNED[wList[0]];
+
+    if (inCheck === 0 && rights !== 0) {
+
+      if ((rights & WHITE_RIGHTS_KING) !== 0 && canCastle(0, BLACK) !== 0)
+        addCastle(node, castleMove[0]);
+
+      if ((rights & WHITE_RIGHTS_QUEEN) !== 0 && canCastle(1, BLACK) !== 0)
+        addCastle(node, castleMove[1]);
+    }
+
+    //}}}
+  }
+
+  else {
+    //{{{  black
+
+    var offsetOrth  = 12;
+    var offsetDiag1 = 13;
+    var offsetDiag2 = 11;
+    var homeRank    = 7;
+    var promoteRank = 2;
+    var rights      = bdRights & BLACK_RIGHTS;
+    var pList       = bList;
+    var theirKingSq = wList[0];
+    var pCount      = bCount;
+    var CAPTURE     = IS_WNK;
+    var aligned     = ALIGNED[bList[0]];
+
+    if (inCheck === 0 && rights !== 0) {
+
+      if ((rights & BLACK_RIGHTS_KING) !== 0 && canCastle(2, WHITE) !== 0)
+        addCastle(node, castleMove[2]);
+
+      if ((rights & BLACK_RIGHTS_QUEEN) !== 0 && canCastle(3, WHITE) !== 0)
+        addCastle(node, castleMove[3]);
+    }
+
+    //}}}
+  }
+  //}}}
+
+  let next   = 0;
+  let count  = 0;
+  let to     = 0;
+  let toObj  = 0;
+  let myMove = 0;
+
+  while (count < pCount) {
+
+    //{{{  handle piece
+
+    const fr = pList[next];
+
+    if (fr === 0) {
+      next++;
+      continue;
+    }
+
+    const frObj     = b[fr];
+    const frPiece   = frObj & PIECE_MASK;
+    const frMove    = (frObj << MOVE_FROBJ_BITS) | (fr << MOVE_FR_BITS);
+    const frRank    = RANK[fr];
+    const legalMask = inCheck === 0 && aligned[fr] === 0 ? MOVE_LEGAL_MASK : 0;
+
+    switch (frPiece) {
+      //{{{  P
+
+      case 1: {
+
+        //{{{  orth
+
+        to    = fr + offsetOrth;
+        toObj = b[to];
+
+        if (toObj === 0) {
+
+          if (frRank === promoteRank)
+            addPromotion(node, frMove | to | legalMask);
+
+          else {
+            addSlide(node, frMove | to | legalMask);
+
+            if (frRank === homeRank) {
+
+              to += offsetOrth;
+              if (b[to] === 0)
+                addSlide(node, frMove | to | MOVE_EPMAKE_MASK | legalMask);
+            }
+          }
+        }
+
+
+        //}}}
+        //{{{  diag1
+
+        to    = fr + offsetDiag1;
+        toObj = b[to];
+
+        if (CAPTURE[toObj] !== 0) {
+
+          if (frRank === promoteRank)
+            addPromotion(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
+          else
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
+        }
+
+        else if (toObj === 0 && to === bdEp)
+          addEPTake(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | MOVE_EPTAKE_MASK);
+
+        //}}}
+        //{{{  diag2
+
+        to    = fr + offsetDiag2;
+        toObj = b[to];
+
+        if (CAPTURE[toObj] !== 0) {
+
+          if (frRank === promoteRank)
+            addPromotion(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
+          else
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
+        }
+
+        else if (toObj === 0 && to === bdEp)
+          addEPTake(node, frMove | to | MOVE_EPTAKE_MASK);
+
+        //}}}
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  N
+
+      case 2: {
+
+        myMove = frMove | legalMask;
+
+        to = fr + 25;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 25;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 23;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 23;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 14;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 14;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 10;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 10;
+        if ((toObj = b[to]) === 0)
+          addSlide(node, myMove | to);
+        else if (CAPTURE[toObj] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  B
+
+      case 3: {
+
+        myMove = frMove | legalMask;
+
+        to = fr + 11;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 11;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 13;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 13;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  R
+
+      case 4: {
+
+        myMove = frMove | legalMask;
+
+        to = fr + 1;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 1;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 12;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 12;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  Q
+
+      case 5: {
+
+        myMove = frMove | legalMask;
+
+        to = fr + 11;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 11;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 13;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 13;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        // R
+
+        myMove = frMove | legalMask;
+
+        to = fr + 1;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 1;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 12;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to += 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 12;
+        while (b[to] === 0)
+          addSlide(node, myMove | to), to -= 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  K
+
+      case 6: {
+
+        to = fr + 11;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr - 11;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr + 13;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr - 13;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr + 1;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr - 1;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr + 12;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        to = fr - 12;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
+          if ((toObj = b[to]) === 0)
+            addSlide(node, frMove | to);
+          else if (CAPTURE[toObj] !== 0)
+            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        break;
+
+      }
+
+      //}}}
+    }
+
+    //}}}
+
+    next++;
+    count++
+
+  }
+}
+
+//}}}
+//{{{  genQMoves
+
+function genQMoves (node, turn) {
+
+  node.stage     = 0;
+  node.numMoves  = 0;
+  node.numMoves2 = 0;
+  node.next      = 0;
+
+  const b = bdB;
+
+  //{{{  colour stuff
+
+  if (turn === WHITE) {
+    //{{{  white
+
+    var offsetOrth  = -12;
+    var offsetDiag1 = -13;
+    var offsetDiag2 = -11;
+    var promoteRank = 7;
+    var pList       = wList;
+    var theirKingSq = bList[0];
+    var pCount      = wCount;
+    var CAPTURE     = IS_BNK;
+
+    //}}}
+  }
+
+  else {
+    //{{{  black
+
+    var offsetOrth  = 12;
+    var offsetDiag1 = 13;
+    var offsetDiag2 = 11;
+    var promoteRank = 2;
+    var pList       = bList;
+    var theirKingSq = wList[0];
+    var pCount      = bCount;
+    var CAPTURE     = IS_WNK;
+
+    //}}}
+  }
+
+  //}}}
+
+  let next  = 0;
+  let count = 0;
+  let to    = 0;
+  let toObj = 0;
+
+  while (count < pCount) {
+
+    //{{{  handle piece
+
+    const fr = pList[next];
+    if (fr === 0) {
+      next++;
+      continue;
+    }
+
+    const frObj   = b[fr];
+    const frPiece = frObj & PIECE_MASK;
+    const frMove  = (frObj << MOVE_FROBJ_BITS) | (fr << MOVE_FR_BITS);
+    const frRank  = RANK[fr];
+
+    switch (frPiece) {
+      //{{{  P
+
+      case 1: {
+
+        //{{{  orth
+
+        to    = fr + offsetOrth;
+        toObj = b[to];
+
+        if (toObj === 0) {
+
+          if (frRank === promoteRank)
+            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | to);
+
+        }
+
+        //}}}
+        //{{{  diag1
+
+        to    = fr + offsetDiag1;
+        toObj = b[to];
+
+        if (CAPTURE[toObj] !== 0) {
+
+          if (frRank === promoteRank)
+            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+          else
+            addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        else if (toObj === 0 && to === bdEp)
+          addQMove(node, MOVE_EPTAKE_MASK | frMove | to);
+
+        //}}}
+        //{{{  diag2
+
+        to    = fr + offsetDiag2;
+        toObj = b[to];
+
+        if (CAPTURE[toObj] !== 0) {
+
+          if (frRank === promoteRank)
+            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+          else
+            addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+        }
+
+        else if (toObj === 0 && to === bdEp)
+          addQMove(node, MOVE_EPTAKE_MASK | frMove | to);
+
+        //}}}
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  N
+
+      case 2: {
+
+        to = fr + 25;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 25;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 23;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 23;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 14;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 14;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 10;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 10;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  B
+
+      case 3: {
+
+        to = fr + 11;
+        while (b[to] === 0)
+          to += 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 11;
+        while (b[to] === 0)
+          to -= 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 13;
+        while (b[to] === 0)
+          to += 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 13;
+        while (b[to] === 0)
+          to -= 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  R
+
+      case 4: {
+
+        to = fr + 1;
+        while (b[to] === 0)
+          to += 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 1;
+        while (b[to] === 0)
+          to -= 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 12;
+        while (b[to] === 0)
+          to += 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 12;
+        while (b[to] === 0)
+          to -= 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  Q
+
+      case 5: {
+
+        to = fr + 11;
+        while (b[to] === 0)
+          to += 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 11;
+        while (b[to] === 0)
+          to -= 11;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 13;
+        while (b[to] === 0)
+          to += 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 13;
+        while (b[to] === 0)
+          to -= 13;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        // R
+
+        to = fr + 1;
+        while (b[to] === 0)
+          to += 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 1;
+        while (b[to] === 0)
+          to -= 1;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 12;
+        while (b[to] === 0)
+          to += 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 12;
+        while (b[to] === 0)
+          to -= 12;
+        if (CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  K
+
+      case 6: {
+
+        to = fr + 11;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 11;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 13;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 13;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 1;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 1;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr + 12;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        to = fr - 12;
+        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
+          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
+
+        break;
+
+      }
+
+      //}}}
+    }
+
+    //}}}
+
+    next++;
+    count++
+
+  }
+}
+
+//}}}
+
+//{{{  history
+//
 // Three tables, all cleared in newGame(). objHistory is indexed by the moving piece and
-// its to square. contHistory is the same thing again, but one table for each previous move:
+// its to square. contHistory is the same thing again, but one table for each previous move -
 // the row is the piece and to square of an earlier move (c1 for the move that led to this
 // node, c2 for the move before that) and the column is the piece and to square of this move.
+//
 
 const objHistory  = new Int32Array(15 * 256);
 const contHistory = new Int16Array((CONT_SIZE + 1) * CONT_SIZE);
 const HMAP        = new Uint32Array(15 * 256);  // piece+colour and square -> 0..767, see initSearch()
 
+//{{{  rankSlides
+function rankSlides (node) {
+
+  const c1 = node.prevBase;
+  const c2 = prev2Base(node);
+
+  for (let i=0; i < node.numMoves2; i++) {
+
+    const move  = node.moves2[i];
+    const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+    const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
+
+    const fr          = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
+    const slideScores = SLIDE_SCORES[frObj];
+
+    node.ranks2[i] = BASE_HISSLIDE + getHistory(move, c1, c2) + slideScores[to] - slideScores[fr];
+
+  }
+}
+
+//}}}
+
+
+//{{{  contBase
+//
 // The row of contHistory for a move.
+//
 
 function contBase (move) {
 
@@ -3697,7 +3897,11 @@ function contBase (move) {
 
 }
 
+//}}}
+//{{{  prev2Base
+//
 // The row of contHistory for the move before the one that led to node.
+//
 
 function prev2Base (node) {
 
@@ -3708,14 +3912,21 @@ function prev2Base (node) {
 
 }
 
+//}}}
+//{{{  historyStep
+//
 // The second term pulls the score back towards 0 in proportion to its size, which keeps it
 // within +/- HISTORY_MAX and lets old results fade.
+//
 
 function historyStep (his, bonus) {
 
   return his + bonus - ((Math.imul(his, Math.abs(bonus)) / HISTORY_MAX) | 0);
 
 }
+
+//}}}
+//{{{  addHistory
 
 function addHistory (bonus, move, c1, c2) {
 
@@ -3730,6 +3941,9 @@ function addHistory (bonus, move, c1, c2) {
 
 }
 
+//}}}
+//{{{  getHistory
+
 function getHistory (move, c1, c2) {
 
   const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
@@ -3741,7 +3955,11 @@ function getHistory (move, c1, c2) {
 
 }
 
+//}}}
+//{{{  updateHistory
+//
 // A quiet move caused a cutoff: reward it and penalise the quiets searched before it.
+//
 
 function updateHistory (node, depth, bestMove) {
 
@@ -3758,13 +3976,17 @@ function updateHistory (node, depth, bestMove) {
 
 }
 
-// Correction history
+//}}}
+//{{{  corrhist
 //
 // The static eval tends to be wrong in the same direction for positions that share a
 // pawn structure, or that share the pieces of one side. For each side to move there is
 // a table for each of the three keys in corrKeys, holding a running average of how far
 // the search score was from the static eval (in units of 1/CORR_GRAIN). The sum of the
 // three entries for a position is added to its static eval.
+//
+
+//{{{  corrHist
 
 const corrHist = new Int16Array(2 * 3 * CORR_SIZE);
 
@@ -3780,7 +4002,11 @@ function corrGet (turn) {
 
 }
 
+//}}}
+//{{{  corrUpdate
+//
 // diff is the search score minus the (corrected) static eval. Deeper searches count for more.
+//
 
 function corrUpdate (turn, depth, diff) {
 
@@ -3799,11 +4025,15 @@ function corrUpdate (turn, depth, diff) {
 //}}}
 
 //}}}
+
+//}}}
+
+//}}}
 //{{{  evaluate
 
 function evaluate (node, turn) {
 
-  // init
+  //{{{  init counts
 
   const numPieces = wCount + bCount;
 
@@ -3819,7 +4049,8 @@ function evaluate (node, turn) {
   const bNumKnights = bCounts[KNIGHT];
   const bNumPawns   = bCounts[PAWN];
 
-  // draw?
+  //}}}
+  //{{{  check counts
 
   if (numPieces === 2)
     return 0;
@@ -3851,9 +4082,522 @@ function evaluate (node, turn) {
   if (numPieces === 4 && wNumQueens !== 0 && bNumQueens !== 0)
     return 0;
 
+  //}}}
+
   return netEval(node, turn);
 
 }
+
+//}}}
+//{{{  search
+
+const LMR_LOOKUP = new Uint8Array(MAX_PLY * MAX_MOVES);  // see initSearch()
+
+//{{{  stats
+
+let statsStartTime = 0;
+let statsNodes     = 0;  // @i64
+let statsMoveTime  = 0;
+let statsHardTime  = 0;  // a fail low re-search may run past statsMoveTime but not past this
+let statsSoftNodes = 0;  // stop between id iterations when reached
+let statsHardNodes = 0;  // stop mid search when reached
+let statsTimeOut   = 0;
+let statsSelDepth  = 0;
+let statsRootDepth = 0;  // depth of the current root search
+let statsBestMove  = 0;
+let statsBestScore = 0;
+
+//{{{  initStats
+
+function initStats () {
+
+  statsStartTime = now();
+  statsNodes     = 0;
+  statsMoveTime  = 0;
+  statsHardTime  = 0;
+  statsSoftNodes = 0;
+  statsHardNodes = 0;
+  statsTimeOut   = 0;
+  statsSelDepth  = 0;
+  statsBestMove  = 0;
+  statsBestScore = 0;
+
+}
+
+//}}}
+//{{{  checkTime
+
+function checkTime () {
+
+  if (statsMoveTime > 0) {
+
+    const elapsed = now() - statsStartTime;
+
+    if (statsBestMove && elapsed >= statsMoveTime)
+      statsTimeOut = 1;
+
+    // after a fail low there is no best move yet. rather than lose on time, stop at the
+    // hard limit and let go() fall back to the last exact result
+
+    else if (statsBestMove === 0 && multiPVNum > 0 && elapsed >= statsHardTime)
+      statsTimeOut = 1;
+
+  }
+
+  if (statsBestMove && statsHardNodes > 0 && statsNodes >= statsHardNodes)
+
+    statsTimeOut = 1;
+
+}
+
+//}}}
+
+//}}}
+//{{{  reporting
+//
+// multipv lines, best first. fixed arrays rather than objects so the search stays easy to transpile.
+// there is a slot for every root move because temperature needs them all, plus slot MAX_LINES
+// which is scratch for the sort.
+//
+// In an iteration go() searches the lines in turn. rootSearch() skips the moves of the lines
+// already found in this iteration, multiPVMove[0..rootNumExcluded-1], so each line is the best
+// of the remaining moves. rootNumLegal is how many legal moves rootSearch() had left to look at.
+//
+
+let multiPV = 1;
+
+const MAX_MULTIPV = 10;         // most lines the MultiPV option can ask for
+const MAX_LINES   = MAX_MOVES;  // most lines go() can search
+
+const multiPVMove  = new Uint32Array(MAX_LINES + 1);
+const multiPVScore = new Int32Array(MAX_LINES + 1);
+const multiPVPvLen = new Int32Array(MAX_LINES + 1);
+const multiPVPv    = new Uint32Array((MAX_LINES + 1) * MAX_MOVES);
+
+let multiPVNum = 0;
+
+//{{{  multiPVCopy
+
+function multiPVCopy (to, fr) {
+
+  multiPVMove[to]  = multiPVMove[fr];
+  multiPVScore[to] = multiPVScore[fr];
+  multiPVPvLen[to] = multiPVPvLen[fr];
+
+  multiPVPv.set(multiPVPv.subarray(fr * MAX_MOVES, fr * MAX_MOVES + multiPVPvLen[fr]), to * MAX_MOVES);
+
+}
+
+//}}}
+//{{{  multiPVSet
+//
+// Store the root PV as line slot.
+//
+
+function multiPVSet (slot, move, score) {
+
+  multiPVMove[slot]  = move;
+  multiPVScore[slot] = score;
+  multiPVPvLen[slot] = rootNode.pvLen;
+
+  multiPVPv.set(rootNode.pv.subarray(0, rootNode.pvLen), slot * MAX_MOVES);
+
+  if (slot >= multiPVNum)
+    multiPVNum = slot + 1;
+
+}
+
+//}}}
+//{{{  multiPVSort
+//
+// Slots 0..n-2 are sorted best first; move slot n-1 into place.
+//
+
+function multiPVSort (n) {
+
+  const scratch = MAX_LINES;
+
+  let i = n - 1;
+
+  if (i <= 0 || multiPVScore[i] <= multiPVScore[i-1])
+    return;
+
+  multiPVCopy(scratch, i);
+
+  while (i > 0 && multiPVScore[i-1] < multiPVScore[scratch]) {
+    multiPVCopy(i, i-1);
+    i--;
+  }
+
+  multiPVCopy(i, scratch);
+
+}
+
+//}}}
+
+let rootNumExcluded = 0;  // see rootSearch()
+let rootNumLegal    = 0;
+
+//{{{  rootIsExcluded
+
+function rootIsExcluded (move) {
+
+  const m = move & MOVE_CLEAN_MASK;
+
+  for (let i=0; i < rootNumExcluded; i++) {
+    if ((multiPVMove[i] & MOVE_CLEAN_MASK) === m)
+      return 1;
+  }
+
+  return 0;
+
+}
+
+//}}}
+
+let reportedMove = 0;  // the first move of the last pv sent
+
+//{{{  report
+
+function report (units, value, depth) {
+
+  reportedMove = rootNode.pvLen > 0 ? rootNode.pv[rootNode.pvLen-1] : 0;
+
+  let pvStr = 'pv';
+  for (let i=rootNode.pvLen-1; i >= 0; i--)
+    pvStr += ' ' + formatMove(rootNode.pv[i]);
+
+  const tim     = now() - statsStartTime;
+  const nps     = (statsNodes * 1000) / tim | 0;
+  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
+
+  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
+  const scoreStr = 'score ' + units + ' ' + value;
+  const hashStr  = 'hashfull ' + ttHashFull();
+
+  uciSend('info', depthStr, scoreStr, nodeStr, hashStr, pvStr);
+
+}
+
+//}}}
+//{{{  reportScore
+
+function reportScore (score, depth) {
+
+  if (Math.abs(score) > MINMATE) {
+
+    let mateScore = (MATE - Math.abs(score) + 1) / 2 | 0;
+    if (score < 0)
+      mateScore = -mateScore;
+
+    report('mate', mateScore, depth);
+
+  }
+
+  else {
+
+    report('cp', score, depth);
+
+  }
+
+}
+
+//}}}
+//{{{  reportMultiPV
+
+function reportMultiPV (depth) {
+
+  const tim     = now() - statsStartTime;
+  const nps     = (statsNodes * 1000) / tim | 0;
+  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
+
+  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
+  const hashStr  = 'hashfull ' + ttHashFull();
+
+  const n = Math.min(multiPV, multiPVNum);
+
+  for (let i = 0; i < n; i++) {
+
+    const pvLen = multiPVPvLen[i];
+    const pvOff = i * MAX_MOVES;
+    const s     = multiPVScore[i];
+
+    let pvStr = 'pv';
+    for (let j = pvLen - 1; j >= 0; j--)
+      pvStr += ' ' + formatMove(multiPVPv[pvOff + j]);
+
+    let scoreStr = '';
+    if (Math.abs(s) > MINMATE) {
+      let mateScore = (MATE - Math.abs(s) + 1) / 2 | 0;
+      if (s < 0)
+        mateScore = -mateScore;
+      scoreStr = 'score mate ' + mateScore;
+    }
+    else {
+      scoreStr = 'score cp ' + s;
+    }
+
+    uciSend('info', depthStr, 'multipv', (i + 1), scoreStr, nodeStr, hashStr, pvStr);
+  }
+}
+
+//}}}
+//{{{  collectPV
+
+function collectPV(node, move) {
+
+  const cNode = node.childNode;
+
+  node.pv.set(cNode.pv.subarray(0, cNode.pvLen), 0);
+
+  node.pvLen            = cNode.pvLen;
+  node.pv[node.pvLen++] = move;
+
+}
+
+//}}}
+
+//}}}
+//{{{  temperature
+//
+// With a temperature go() searches every root move as a multipv line and plays one of them at
+// random, weighted by how close its score is to the best: exp((score - best) / temperature).
+// 0 is off, higher is weaker.
+//
+
+const MAX_TEMPERATURE = 1000;
+
+let temperature = 0;  // centipawns
+
+// the lines of the last iteration to finish, so every move was searched to the same depth
+
+const temperatureMove  = new Uint32Array(MAX_LINES);
+const temperatureScore = new Int32Array(MAX_LINES);
+
+let temperatureNum = 0;
+
+//{{{  tempertureSave
+
+function temperatureSave () {
+
+  for (let i=0; i < multiPVNum; i++) {
+    temperatureMove[i]  = multiPVMove[i];
+    temperatureScore[i] = multiPVScore[i];
+  }
+
+  temperatureNum = multiPVNum;
+
+}
+
+//}}}
+//{{{  temperaturePick
+
+function temperaturePick () {
+
+  const best = temperatureScore[0];
+
+  if (Math.abs(best) > MINMATE)
+    return temperatureMove[0];  // mates are played out properly
+
+  let total = 0.0;
+
+  for (let i=0; i < temperatureNum; i++)
+    total += Math.exp((temperatureScore[i] - best) / temperature);
+
+  let r = Math.random() * total;
+
+  for (let i=0; i < temperatureNum; i++) {
+    r -= Math.exp((temperatureScore[i] - best) / temperature);
+    if (r < 0)
+      return temperatureMove[i];
+  }
+
+  return temperatureMove[0];
+
+}
+
+//}}}
+//}}}
+//{{{  go
+//
+// When canYield is set (commands from stdin/onmessage), go() yields to the
+// host after each rootSearch so stop/isready/quit can be picked up from
+// the command queue. When not set (bench etc.) there are no awaits so go()
+// runs synchronously as before.
+//
+// go() is Ethereal shaped - ish - no code was copied - no licence worries for Lozza embedders.
+//
+
+async function go (maxPly, canYield) {
+
+  let bestMoveStr = '';
+  let alpha       = 0;
+  let beta        = 0;
+  let score       = 0;
+  let delta       = 0;
+  let depth       = 0;
+
+  const numLines = temperature > 0 ? MAX_LINES : multiPV;
+
+  multiPVNum      = 0;
+  temperatureNum  = 0;
+  rootNumExcluded = 0;
+  rootNumLegal    = 0;
+
+  for (let ply=1; ply <= maxPly; ply++) {
+    //{{{  id
+
+    for (let pvIdx=0; pvIdx < numLines; pvIdx++) {
+
+      // one line. slots 0..pvIdx-1 hold the lines found so far in this iteration and are
+      // excluded by rootSearch; slots pvIdx.. still hold the previous iteration's lines.
+
+      rootNumExcluded = pvIdx;
+
+      alpha = -INF;
+      beta  = INF;
+      delta = 8;
+      depth = ply;
+
+      if (ply >= 4 && pvIdx < multiPVNum) {
+        alpha = Math.max(-INF, multiPVScore[pvIdx] - delta);
+        beta  = Math.min(INF,  multiPVScore[pvIdx] + delta);
+      }
+
+      while (1) {
+        //{{{  asp
+
+        score = rootSearch(rootNode, depth, bdTurn, alpha, beta);
+
+        if (statsTimeOut || rootNumLegal === 0)
+          break;
+
+        delta += delta/2 | 0;
+
+        if (score <= alpha) {
+          //{{{  upper
+
+          beta  = Math.min(INF, ((alpha + beta) / 2) | 0);
+          alpha = Math.max(-INF, alpha - delta);
+
+          if (numLines === 1)
+            report('upperbound', score, depth);
+
+          if (pvIdx === 0 && !statsSoftNodes)
+            statsBestMove = 0;
+
+          //}}}
+        }
+
+        else if (score >= beta) {
+          //{{{  lower
+
+          beta = Math.min(INF, beta + delta);
+
+          if (numLines === 1)
+            report('lowerbound', score, depth);
+
+          depth = Math.max(1, depth-1);
+
+          //}}}
+        }
+
+        else {
+          //{{{  exact
+
+          multiPVSet(pvIdx, statsBestMove, score);
+
+          if (numLines === 1) {
+
+            reportScore(score, depth);
+
+          }
+
+          else {
+
+            multiPVSort(pvIdx + 1);
+
+            statsBestMove  = multiPVMove[0];
+            statsBestScore = multiPVScore[0];
+
+            if (pvIdx < multiPV)
+              reportMultiPV(depth);
+
+          }
+
+          break;
+
+          //}}}
+        }
+
+        if (canYield && await checkStop())
+          break;
+
+        //}}}
+      }
+
+      if (statsTimeOut || rootNumLegal <= 1)
+        break;  // out of time, or this line used the last legal move so there are no more lines
+
+    }
+
+    if (statsTimeOut)
+      break;
+
+    if (temperature > 0)
+      temperatureSave();
+
+    // soft node limit: stop between iterations once the node count is reached
+
+    if (statsBestMove && statsSoftNodes > 0 && statsNodes >= statsSoftNodes)
+      break;
+
+    if (canYield && await checkStop())
+      break;
+
+    //}}}
+  }
+
+  //{{{  bm
+  //
+  // A move that became best in an iteration that then ran out of time has not
+  // been reported yet. Report it so that the last PV starts with the bestmove.
+  //
+
+  const pvMove = rootNode.pvLen > 0 ? rootNode.pv[rootNode.pvLen-1] : 0;
+
+  if (numLines === 1 && statsBestMove !== 0 && statsBestMove !== reportedMove && pvMove === statsBestMove)
+    reportScore(statsBestScore, depth);
+
+  // multipv with nothing reported yet (a single legal move stops the search at ply 1)
+
+  if (numLines > 1 && multiPVNum === 0 && statsBestMove !== 0) {
+    multiPVSet(0, statsBestMove, statsBestScore);
+    reportMultiPV(depth);
+  }
+
+  // after a fail low statsBestMove is 0, so fall back to the last exact result.
+  // with more than one line statsBestMove may be a lower line's move if the search
+  // was stopped part way through an iteration, so use the best complete line
+
+  let bestMove = statsBestMove || (multiPVNum ? multiPVMove[0] : 0);
+
+  if (numLines > 1 && multiPVNum > 0)
+    bestMove = multiPVMove[0];
+
+  if (temperatureNum > 0)
+    bestMove = temperaturePick();
+
+  bestMoveStr = formatMove(bestMove);
+
+  uciSend('bestmove', bestMoveStr);
+
+  //}}}
+}
+
+
+//}}}
+//{{{  quickSee
 
 const WB_OFFSET_DIAG1 = new Int8Array([-13, 13]);
 const WB_OFFSET_DIAG2 = new Int8Array([-11, 11]);
@@ -3895,465 +4639,11 @@ function quickSee (turn, move) {
 }
 
 //}}}
-//{{{  search
-
-const LMR_LOOKUP = new Uint8Array(MAX_PLY * MAX_MOVES);  // see initSearch()
-
-//{{{  stats
-
-let statsStartTime = 0;
-let statsNodes     = 0;  // @i64
-let statsMoveTime  = 0;
-let statsHardTime  = 0;  // a fail low re-search may run past statsMoveTime but not past this
-let statsSoftNodes = 0;  // stop between id iterations when reached
-let statsHardNodes = 0;  // stop mid search when reached
-let statsTimeOut   = 0;
-let statsSelDepth  = 0;
-let statsRootDepth = 0;  // depth of the current root search
-let statsBestMove  = 0;
-let statsBestScore = 0;
-
-function initStats () {
-
-  statsStartTime = now();
-  statsNodes     = 0;
-  statsMoveTime  = 0;
-  statsHardTime  = 0;
-  statsSoftNodes = 0;
-  statsHardNodes = 0;
-  statsTimeOut   = 0;
-  statsSelDepth  = 0;
-  statsBestMove  = 0;
-  statsBestScore = 0;
-
-}
-
-function checkTime () {
-
-  if (statsMoveTime > 0) {
-
-    const elapsed = now() - statsStartTime;
-
-    if (statsBestMove && elapsed >= statsMoveTime)
-      statsTimeOut = 1;
-
-    // after a fail low there is no best move yet. rather than lose on time, stop at the
-    // hard limit and let go() fall back to the last exact result
-
-    else if (statsBestMove === 0 && multiPVNum > 0 && elapsed >= statsHardTime)
-      statsTimeOut = 1;
-
-  }
-
-  if (statsBestMove && statsHardNodes > 0 && statsNodes >= statsHardNodes)
-
-    statsTimeOut = 1;
-
-}
-
-//}}}
-//{{{  reporting
-
-let multiPV = 1;
-
-// multipv lines, best first. fixed arrays rather than objects so the search stays easy to transpile.
-// there is a slot for every root move because temperature needs them all, plus slot MAX_LINES
-// which is scratch for the sort.
-//
-// In an iteration go() searches the lines in turn. rootSearch() skips the moves of the lines
-// already found in this iteration, multiPVMove[0..rootNumExcluded-1], so each line is the best
-// of the remaining moves. rootNumLegal is how many legal moves rootSearch() had left to look at.
-
-const MAX_MULTIPV = 10;         // most lines the MultiPV option can ask for
-const MAX_LINES   = MAX_MOVES;  // most lines go() can search
-
-const multiPVMove  = new Uint32Array(MAX_LINES + 1);
-const multiPVScore = new Int32Array(MAX_LINES + 1);
-const multiPVPvLen = new Int32Array(MAX_LINES + 1);
-const multiPVPv    = new Uint32Array((MAX_LINES + 1) * MAX_MOVES);
-
-let multiPVNum = 0;
-
-function multiPVCopy (to, fr) {
-
-  multiPVMove[to]  = multiPVMove[fr];
-  multiPVScore[to] = multiPVScore[fr];
-  multiPVPvLen[to] = multiPVPvLen[fr];
-
-  multiPVPv.set(multiPVPv.subarray(fr * MAX_MOVES, fr * MAX_MOVES + multiPVPvLen[fr]), to * MAX_MOVES);
-
-}
-
-// store the root pv as line slot
-
-function multiPVSet (slot, move, score) {
-
-  multiPVMove[slot]  = move;
-  multiPVScore[slot] = score;
-  multiPVPvLen[slot] = rootNode.pvLen;
-
-  multiPVPv.set(rootNode.pv.subarray(0, rootNode.pvLen), slot * MAX_MOVES);
-
-  if (slot >= multiPVNum)
-    multiPVNum = slot + 1;
-
-}
-
-// slots 0..n-2 are sorted best first; move slot n-1 into place
-
-function multiPVSort (n) {
-
-  const scratch = MAX_LINES;
-
-  let i = n - 1;
-
-  if (i <= 0 || multiPVScore[i] <= multiPVScore[i-1])
-    return;
-
-  multiPVCopy(scratch, i);
-
-  while (i > 0 && multiPVScore[i-1] < multiPVScore[scratch]) {
-    multiPVCopy(i, i-1);
-    i--;
-  }
-
-  multiPVCopy(i, scratch);
-
-}
-
-let rootNumExcluded = 0;  // see rootSearch()
-let rootNumLegal    = 0;
-
-function rootIsExcluded (move) {
-
-  const m = move & MOVE_CLEAN_MASK;
-
-  for (let i=0; i < rootNumExcluded; i++) {
-    if ((multiPVMove[i] & MOVE_CLEAN_MASK) === m)
-      return 1;
-  }
-
-  return 0;
-
-}
-
-let reportedMove = 0;  // the first move of the last pv sent
-
-function report (units, value, depth) {
-
-  reportedMove = rootNode.pvLen > 0 ? rootNode.pv[rootNode.pvLen-1] : 0;
-
-  let pvStr = 'pv';
-  for (let i=rootNode.pvLen-1; i >= 0; i--)
-    pvStr += ' ' + formatMove(rootNode.pv[i]);
-
-  const tim     = now() - statsStartTime;
-  const nps     = (statsNodes * 1000) / tim | 0;
-  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
-
-  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
-  const scoreStr = 'score ' + units + ' ' + value;
-  const hashStr  = 'hashfull ' + ttHashFull();
-
-  uciSend('info', depthStr, scoreStr, nodeStr, hashStr, pvStr);
-
-}
-
-function reportScore (score, depth) {
-
-  if (Math.abs(score) > MINMATE) {
-
-    let mateScore = (MATE - Math.abs(score) + 1) / 2 | 0;
-    if (score < 0)
-      mateScore = -mateScore;
-
-    report('mate', mateScore, depth);
-
-  }
-
-  else {
-
-    report('cp', score, depth);
-
-  }
-
-}
-
-function reportMultiPV (depth) {
-
-  const tim     = now() - statsStartTime;
-  const nps     = (statsNodes * 1000) / tim | 0;
-  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
-
-  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
-  const hashStr  = 'hashfull ' + ttHashFull();
-
-  const n = Math.min(multiPV, multiPVNum);
-
-  for (let i = 0; i < n; i++) {
-
-    const pvLen = multiPVPvLen[i];
-    const pvOff = i * MAX_MOVES;
-    const s     = multiPVScore[i];
-
-    let pvStr = 'pv';
-    for (let j = pvLen - 1; j >= 0; j--)
-      pvStr += ' ' + formatMove(multiPVPv[pvOff + j]);
-
-    let scoreStr = '';
-    if (Math.abs(s) > MINMATE) {
-      let mateScore = (MATE - Math.abs(s) + 1) / 2 | 0;
-      if (s < 0)
-        mateScore = -mateScore;
-      scoreStr = 'score mate ' + mateScore;
-    }
-    else {
-      scoreStr = 'score cp ' + s;
-    }
-
-    uciSend('info', depthStr, 'multipv', (i + 1), scoreStr, nodeStr, hashStr, pvStr);
-  }
-}
-
-function collectPV(node, move) {
-
-  const cNode = node.childNode;
-
-  node.pv.set(cNode.pv.subarray(0, cNode.pvLen), 0);
-
-  node.pvLen            = cNode.pvLen;
-  node.pv[node.pvLen++] = move;
-
-}
-
-//}}}
-//{{{  temperature
-//
-// With a temperature go() searches every root move as a multipv line and plays one of them at
-// random, weighted by how close its score is to the best: exp((score - best) / temperature).
-// 0 is off, higher is weaker.
-//
-
-const MAX_TEMPERATURE = 1000;
-
-let temperature = 0;  // centipawns
-
-// the lines of the last iteration to finish, so every move was searched to the same depth
-
-const temperatureMove  = new Uint32Array(MAX_LINES);
-const temperatureScore = new Int32Array(MAX_LINES);
-
-let temperatureNum = 0;
-
-function temperatureSave () {
-
-  for (let i=0; i < multiPVNum; i++) {
-    temperatureMove[i]  = multiPVMove[i];
-    temperatureScore[i] = multiPVScore[i];
-  }
-
-  temperatureNum = multiPVNum;
-
-}
-
-function temperaturePick () {
-
-  const best = temperatureScore[0];
-
-  if (Math.abs(best) > MINMATE)
-    return temperatureMove[0];  // mates are played out properly
-
-  let total = 0.0;
-
-  for (let i=0; i < temperatureNum; i++)
-    total += Math.exp((temperatureScore[i] - best) / temperature);
-
-  let r = Math.random() * total;
-
-  for (let i=0; i < temperatureNum; i++) {
-    r -= Math.exp((temperatureScore[i] - best) / temperature);
-    if (r < 0)
-      return temperatureMove[i];
-  }
-
-  return temperatureMove[0];
-
-}
-
-//}}}
-//{{{  go
-//
-// When canYield is set (commands from stdin/onmessage), go() yields to the
-// host after each rootSearch so stop/isready/quit can be picked up from
-// the command queue. When not set (bench etc.) there are no awaits so go()
-// runs synchronously as before.
-//
-// go() is Ethereal shaped - ish - no code was copied - no licence worries for Lozza embedders.
-//
-
-async function go (maxPly, canYield) {
-
-  let bestMoveStr = '';
-  let alpha       = 0;
-  let beta        = 0;
-  let score       = 0;
-  let delta       = 0;
-  let depth       = 0;
-
-  const numLines = temperature > 0 ? MAX_LINES : multiPV;
-
-  multiPVNum      = 0;
-  temperatureNum  = 0;
-  rootNumExcluded = 0;
-  rootNumLegal    = 0;
-
-  for (let ply=1; ply <= maxPly; ply++) {
-    // id
-
-    for (let pvIdx=0; pvIdx < numLines; pvIdx++) {
-      // one line. slots 0..pvIdx-1 hold the lines found so far in this iteration and are
-      // excluded by rootSearch; slots pvIdx.. still hold the previous iteration's lines.
-
-      rootNumExcluded = pvIdx;
-
-      alpha = -INF;
-      beta  = INF;
-      delta = 8;
-      depth = ply;
-
-      if (ply >= 4 && pvIdx < multiPVNum) {
-        alpha = Math.max(-INF, multiPVScore[pvIdx] - delta);
-        beta  = Math.min(INF,  multiPVScore[pvIdx] + delta);
-      }
-
-      while (1) {
-        // asp
-
-        score = rootSearch(rootNode, depth, bdTurn, alpha, beta);
-
-        if (statsTimeOut || rootNumLegal === 0)
-          break;
-
-        delta += delta/2 | 0;
-
-        if (score <= alpha) {
-          // upper bound
-
-          beta  = Math.min(INF, ((alpha + beta) / 2) | 0);
-          alpha = Math.max(-INF, alpha - delta);
-
-          if (numLines === 1)
-            report('upperbound', score, depth);
-
-          if (pvIdx === 0 && !statsSoftNodes)
-            statsBestMove = 0;
-
-        }
-
-        else if (score >= beta) {
-          // lower bound
-
-          beta = Math.min(INF, beta + delta);
-
-          if (numLines === 1)
-            report('lowerbound', score, depth);
-
-          depth = Math.max(1, depth-1);
-
-        }
-
-        else {
-          // exact
-
-          multiPVSet(pvIdx, statsBestMove, score);
-
-          if (numLines === 1) {
-
-            reportScore(score, depth);
-
-          }
-
-          else {
-
-            multiPVSort(pvIdx + 1);
-
-            statsBestMove  = multiPVMove[0];
-            statsBestScore = multiPVScore[0];
-
-            if (pvIdx < multiPV)
-              reportMultiPV(depth);
-
-          }
-
-          break;
-
-        }
-
-        if (canYield && await checkStop())
-          break;
-
-      }
-
-      if (statsTimeOut || rootNumLegal <= 1)
-        break;  // out of time, or this line used the last legal move so there are no more lines
-
-    }
-
-    if (statsTimeOut)
-      break;
-
-    if (temperature > 0)
-      temperatureSave();
-
-    // soft node limit: stop between iterations once the node count is reached
-
-    if (statsBestMove && statsSoftNodes > 0 && statsNodes >= statsSoftNodes)
-      break;
-
-    if (canYield && await checkStop())
-      break;
-
-  }
-
-  // a move that became best in an iteration that then ran out of time has not
-  // been reported yet. report it so that the last pv starts with the bestmove
-
-  const pvMove = rootNode.pvLen > 0 ? rootNode.pv[rootNode.pvLen-1] : 0;
-
-  if (numLines === 1 && statsBestMove !== 0 && statsBestMove !== reportedMove && pvMove === statsBestMove)
-    reportScore(statsBestScore, depth);
-
-  // multipv with nothing reported yet (a single legal move stops the search at ply 1)
-
-  if (numLines > 1 && multiPVNum === 0 && statsBestMove !== 0) {
-    multiPVSet(0, statsBestMove, statsBestScore);
-    reportMultiPV(depth);
-  }
-
-  // after a fail low statsBestMove is 0, so fall back to the last exact result.
-  // with more than one line statsBestMove may be a lower line's move if the search
-  // was stopped part way through an iteration, so use the best complete line
-
-  let bestMove = statsBestMove || (multiPVNum ? multiPVMove[0] : 0);
-
-  if (numLines > 1 && multiPVNum > 0)
-    bestMove = multiPVMove[0];
-
-  if (temperatureNum > 0)
-    bestMove = temperaturePick();
-
-  bestMoveStr = formatMove(bestMove);
-
-  uciSend('bestmove', bestMoveStr);
-
-}
-
-//}}}
 //{{{  rootSearch
 
 function rootSearch (node, depth, turn, alpha, beta) {
 
-  // check time
+  //{{{  housekeeping
 
   node.pvLen = 0;
 
@@ -4365,6 +4655,9 @@ function rootSearch (node, depth, turn, alpha, beta) {
   }
 
   statsNodes++;
+
+  //}}}
+  //{{{  data
 
   const nextTurn = turn ^ COLOR_MASK;
   const oAlpha   = alpha;
@@ -4380,35 +4673,36 @@ function rootSearch (node, depth, turn, alpha, beta) {
   let R             = 0;
   let E             = 0;
 
-  score = ttGet(node, depth, alpha, beta);  // load hash move and hash eval
+  //}}}
 
+  score        = ttGet(node, depth, alpha, beta);  // load hash move and hash eval
   node.inCheck = inCheck;
-
-  const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
-
-  node.ev = rawEv + corrGet(turn);  // see corrHist
+  const rawEv  = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+  node.ev      = rawEv + corrGet(turn);            // see corrHist
 
   cache(node);
   genMoves(node, turn);
 
   while ((move = getNextMove(node)) !== 0) {
+    //{{{  handle move
 
     if (rootNumExcluded !== 0 && rootIsExcluded(move) !== 0)
       continue;  // multipv: already a line in this iteration
 
     makeMoveA(node, move);
 
-    // legal?
+    //{{{  legal?
 
     if ((move & MOVE_LEGAL_MASK) === 0 && isKingAttacked(nextTurn) !== 0) {
 
       unmakeMove(node, move);
-
       uncacheA(node);
 
       continue;
 
     }
+
+    //}}}
 
     numLegalMoves++;
     if (node.base <= BASE_PRUNABLE)
@@ -4416,12 +4710,13 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
     node.childNode.prevBase = contBase(move);
 
-    // send current move to UCI?
+    //{{{  report current move
 
     if (statsNodes > 10000000)
       uciSend('info currmove ' + formatMove(move) + ' currmovenumber ' + numLegalMoves);
 
-    // extend/reduce
+    //}}}
+    //{{{  extend/reduce
 
     E = 0;
     R = 0;
@@ -4436,6 +4731,8 @@ function rootSearch (node, depth, turn, alpha, beta) {
         R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
     }
 
+    //}}}
+
     const nullWindow = (numLegalMoves > 1 || R) | 0;
 
     score = alpha;
@@ -4446,11 +4743,12 @@ function rootSearch (node, depth, turn, alpha, beta) {
     if (statsTimeOut === 0 && (nullWindow === 0 || score > alpha))
       score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha);
 
-    // unmake move
+    //{{{  unmake move
 
     unmakeMove(node, move);
-
     uncacheA(node);
+
+    //}}}
 
     if (statsTimeOut !== 0)
       return 0;
@@ -4462,6 +4760,8 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
       if (bestScore > alpha) {
 
+        //{{{  alpha raise
+
         collectPV(node, move);
 
         alpha = bestScore;
@@ -4469,13 +4769,22 @@ function rootSearch (node, depth, turn, alpha, beta) {
         statsBestMove  = bestMove;
         statsBestScore = bestScore;
 
+        //}}}
+
         if (bestScore >= beta) {
+          //{{{  beta cutoff
+
           addKiller(node, bestScore, bestMove);
+
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
+
           if (rootNumExcluded === 0)
             ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+
           return bestScore;
+
+          //}}}
         }
       }
     }
@@ -4483,14 +4792,15 @@ function rootSearch (node, depth, turn, alpha, beta) {
     if ((move & MOVE_NOISY_MASK) === 0)
       node.quiets[node.numQuiets++] = move;
 
+    //}}}
   }
-
-  // update tt etc
 
   rootNumLegal = numLegalMoves;
 
   if (rootNumExcluded !== 0)
-    return bestScore;  // multipv: a restricted move set, so not the position's score; keep it out of the tt
+    return bestScore;  // multipv - a restricted move set, so not the position's score; keep it out of the tt
+
+  //{{{  special cases for numLegal
 
   if (numLegalMoves === 1)
     statsTimeOut = 1;  // only one legal move so don't waste any more time
@@ -4501,14 +4811,20 @@ function rootSearch (node, depth, turn, alpha, beta) {
     statsBestScore = 0;
   }
 
+  //}}}
+  //{{{  update tt and return
+
   if (bestScore > oAlpha) {
     ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     return bestScore;
   }
+
   else {
     ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     return bestScore;
   }
+
+  //}}}
 
 }
 
@@ -4517,7 +4833,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
 function search (node, depth, turn, alpha, beta) {
 
-  // check time
+  //{{{  housekeeping
 
   node.pvLen = 0;
 
@@ -4533,10 +4849,12 @@ function search (node, depth, turn, alpha, beta) {
   if (node.ply > statsSelDepth)
     statsSelDepth = node.ply;
 
+  //}}}
+
   const nextTurn = turn ^ COLOR_MASK;
   const pvNode   = (beta !== (alpha + 1)) | 0;
 
-  // mate distance pruning
+  //{{{  mate distance pruning
 
   const matingValue1 = MATE - node.ply;
 
@@ -4554,32 +4872,40 @@ function search (node, depth, turn, alpha, beta) {
        return matingValue2;
   }
 
-  // check for draws
+  //}}}
+  //{{{  draw
 
   if (isDraw() !== 0)
     return 0;
 
+  //}}}
+
   const inCheck = isKingAttacked(nextTurn);
 
-  // horizon
+  //{{{  horizon
 
   if (inCheck === 0 && depth <= 0)
     return qSearch(node, -1, turn, alpha, beta);
 
   depth = Math.max(depth,0);
 
+  //}}}
+
   let score = 0;
 
-  // try tt
+  //{{{  check tt
+  //
+  // A singular search (see below) leaves out one move, so it cannot use or store the hash score.
+  //
 
   score = ttGet(node, depth, alpha, beta);  // sets/clears node.hashMove and node.hashEval
-
-  // a singular search (see below) leaves out one move, so it cannot use or store the hash score
 
   const excluded = node.excluded;
 
   if (pvNode === 0 && score !== TTSCORE_UNKNOWN && excluded === 0)
     return score;
+
+  //}}}
 
   const doBeta = ((pvNode === 0 && inCheck === 0 && beta < MINMATE && excluded === 0)) | 0;
 
@@ -4589,7 +4915,7 @@ function search (node, depth, turn, alpha, beta) {
   const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
   const ev    = rawEv + corrGet(turn);  // see corrHist; the hash table keeps rawEv
 
-  // improving
+  //{{{  improving
 
   var improving = 0;
 
@@ -4606,12 +4932,14 @@ function search (node, depth, turn, alpha, beta) {
     }
   }
 
-  // beta prune
+  //}}}
+  //{{{  beta prune
 
   if (doBeta !== 0 && depth <= 8 && (ev - Math.imul(depth, 77)) >= (beta - Math.imul(improving, 59)))
     return ev;
 
-  // alpha prune
+  //}}}
+  //{{{  alpha prune
 
   // hack if (pvNode == 0 && inCheck === 0 && alpha > -MINMATE && depth <= 4 && (ev + 900 * depth) <= alpha) {
     //const qs = qSearch(node, -1, turn, alpha, alpha + 1);
@@ -4620,12 +4948,14 @@ function search (node, depth, turn, alpha, beta) {
     //}
   //}
 
+  //}}}
+
   node.inCheck = inCheck;
   node.ev      = ev;
 
   cache(node);
 
-  // NMP
+  //{{{  NMP
 
   //const isPawnEG = (wCount == wCounts[PAWN]+1 && bCount == bCounts[PAWN]+1) | 0;
 
@@ -4666,11 +4996,13 @@ function search (node, depth, turn, alpha, beta) {
       return 0;
   }
 
+  //}}}
+
   const oAlpha = alpha;
   const doFP   = (inCheck === 0 && depth <= 5) | 0;
   const doLMR  = (inCheck === 0 && depth >= 3) | 0;
   const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
-  const doIIR  = (node.hashMove === 0 && pvNode !== 0 && depth > 3) | 0;
+  const doIIR  = (node.hashMove === 0 && depth > 3) | 0;
 
   let bestScore     = -INF;
   let move          = 0;
@@ -4678,7 +5010,7 @@ function search (node, depth, turn, alpha, beta) {
   let numLegalMoves = 0;
   let numPrunes     = 0;
 
-  // IIR
+  //{{{  IIR
   //
   // https://www.talkchess.com/forum3/viewtopic.php?f=7&t=74769
   //
@@ -4689,7 +5021,8 @@ function search (node, depth, turn, alpha, beta) {
 
   }
 
-  // singular extension
+  //}}}
+  //{{{  SE
   //
   // When the hash move has a lower bound from a deep enough search, search the other
   // moves to a reduced depth against a window a little below that score. If none of
@@ -4720,16 +5053,19 @@ function search (node, depth, turn, alpha, beta) {
 
   }
 
+  //}}}
+
   genMoves(node, turn);
 
   statsNodes++;
 
   while ((move = getNextMove(node)) !== 0) {
+    //{{{  handle move
 
     if (excluded !== 0 && (move & MOVE_CLEAN_MASK) === excluded)
       continue;
 
-    // prune
+    //{{{  prune
 
     const prune = (numLegalMoves > 0 && node.base <= BASE_PRUNABLE && alpha > -MINMATE) | 0;
 
@@ -4739,19 +5075,22 @@ function search (node, depth, turn, alpha, beta) {
     if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 112)) < alpha)
       continue;
 
+    //}}}
+
     makeMoveA(node, move);
 
-    // legal
+    //{{{  legal?
 
     if ((move & MOVE_LEGAL_MASK) === 0 && isKingAttacked(nextTurn) !== 0) {
 
       unmakeMove(node, move);
-
       uncacheA(node);
 
       continue;
 
     }
+
+    //}}}
 
     numLegalMoves++;
     if (node.base <= BASE_PRUNABLE)
@@ -4759,7 +5098,7 @@ function search (node, depth, turn, alpha, beta) {
 
     node.childNode.prevBase = contBase(move);
 
-    // extend/reduce
+    //{{{  extend/reduce
 
     E = 0;
     R = 0;
@@ -4777,6 +5116,8 @@ function search (node, depth, turn, alpha, beta) {
     if (singular !== 0 && (move & MOVE_CLEAN_MASK) === singular)
       E = 1;
 
+    //}}}
+
     const nullWindow = ((pvNode !== 0 && numLegalMoves > 1) || R) | 0;
 
     score = alpha;
@@ -4787,11 +5128,12 @@ function search (node, depth, turn, alpha, beta) {
     if (statsTimeOut === 0 && (nullWindow === 0 || score > alpha))
       score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha);
 
-    // unmake move
+    //{{{  unmake move
 
     unmakeMove(node, move);
-
     uncacheA(node);
+
+    //}}}
 
     if (statsTimeOut !== 0)
       return 0;
@@ -4803,21 +5145,32 @@ function search (node, depth, turn, alpha, beta) {
 
       if (bestScore > alpha) {
 
+        //{{{  alpha raise
+
         if (pvNode !== 0)
           collectPV(node, move);
 
         alpha = bestScore;
 
+        //}}}
+
         if (bestScore >= beta) {
+          //{{{  beta cutoff
+
           addKiller(node, bestScore, bestMove);
+
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
+
           if (excluded === 0) {
             ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
             if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && bestScore > ev && bestScore < MINMATE)
               corrUpdate(turn, depth, bestScore - ev);
           }
+
           return bestScore;
+
+          //}}}
         }
       }
     }
@@ -4825,9 +5178,10 @@ function search (node, depth, turn, alpha, beta) {
     if ((move & MOVE_NOISY_MASK) === 0)
       node.quiets[node.numQuiets++] = move;
 
+    //}}}
   }
 
-  // mate
+  //{{{  mate/stalemate
 
   if (numLegalMoves === 0) {
 
@@ -4845,6 +5199,8 @@ function search (node, depth, turn, alpha, beta) {
     }
 
   }
+
+  //}}}
 
   if (excluded !== 0)
     return bestScore;
@@ -4872,7 +5228,7 @@ function search (node, depth, turn, alpha, beta) {
 
 function qSearch (node, depth, turn, alpha, beta) {
 
-  // check depth
+  //{{{  housekeeping
 
   node.pvLen = 0;
 
@@ -4882,15 +5238,24 @@ function qSearch (node, depth, turn, alpha, beta) {
   if (node.childNode === null)
     return evaluate(node, turn);
 
+  //}}}
+
   const nextTurn = turn ^ COLOR_MASK;
+
+  //{{{  draw
 
   if (isDraw() !== 0)
     return 0;
+
+  //}}}
+  //{{{  check tt
 
   let score = ttGet(node, 0, alpha, beta);  // sets/clears node.hashMove and node.hashEval
 
   if (score !== TTSCORE_UNKNOWN)
     return score;
+
+  //}}}
 
   const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
   const ev    = rawEv + corrGet(turn);  // see corrHist; the hash table keeps rawEv
@@ -4911,8 +5276,9 @@ function qSearch (node, depth, turn, alpha, beta) {
   let move          = 0;
 
   while ((move = getNextMove(node)) !== 0) {
+    //{{{  handle move
 
-    // prune?
+    //{{{  prune
 
     if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 186 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
       continue;
@@ -4920,37 +5286,45 @@ function qSearch (node, depth, turn, alpha, beta) {
     if (quickSee(turn, move) < 0)
       continue;
 
+    //}}}
+
     makeMoveA(node, move);
 
-    // legal?
+    //{{{  legal?
 
     if (isKingAttacked(nextTurn) !== 0) {
 
       unmakeMove(node, move);
-
       uncacheA(node);
 
       continue;
 
     }
 
+    //}}}
     numLegalMoves++;
 
     score = -qSearch(node.childNode, depth-1, nextTurn, -beta, -alpha);
 
-    // unmake move
+    //{{{  unmake move
 
     unmakeMove(node, move);
-
     uncacheA(node);
 
+    //}}}
+
     if (score > alpha) {
+
       if (score >= beta) {
         ttPut(TT_BETA, 0, beta, 0, node.ply, alpha, beta, rawEv);
         return score;
       }
+
       alpha = score;
+
     }
+
+    //}}}
   }
 
   ttPut(TT_ALPHA, 0, alpha, 0, node.ply, alpha, beta, rawEv);
@@ -4960,6 +5334,8 @@ function qSearch (node, depth, turn, alpha, beta) {
 }
 
 //}}}
+//{{{  perft
+
 //{{{  perft
 
 function perft (node, depth, turn) {
@@ -5017,6 +5393,8 @@ function perft (node, depth, turn) {
   return totalNodes;
 
 }
+
+//}}}
 
 const PERFTFENS = [
   ['fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR             w KQkq -  0 1', 2, 400,       'cpw-pos1-2'],
@@ -5113,13 +5491,19 @@ const PERFTFENS = [
 
 function initSearch () {
 
+  //{{{  LMR_LOOKUP
+
   for (let p=0; p < MAX_PLY; p++) {
     for (let m=0; m < MAX_MOVES; m++) {
       LMR_LOOKUP[(p << 8) + m] = ((102 + Math.imul(p, 18) + Math.imul(m, 7)) / 100) | 0;  // in 1/100 plies. stride MAX_MOVES
     }
   }
 
+  //}}}
+  //{{{  HMAP
+  //
   // HMAP numbers each piece on each square 0..767: white pieces first, pawn to king, 64 squares each.
+  //
 
   for (let i=0; i < 64; i++) {
     const sq = B88[i];
@@ -5128,6 +5512,8 @@ function initSearch () {
       HMAP[((piece | BLACK) << 8) + sq] = (piece + 5) * 64 + i;
     }
   }
+
+  //}}}
 
 }
 
@@ -5143,6 +5529,8 @@ const fs = (nodeHost) ? require('fs') : 0;
 
 let silentMode = 0;
 
+//{{{  hostExit
+
 function hostExit () {
 
   if (nodeHost)
@@ -5153,9 +5541,11 @@ function hostExit () {
 
 }
 
+//}}}
+
 //{{{  bench fens
 //
-// bench fens from https://github.com/AndyGrant/Ethereal
+// bench fens from https://github.com/AndyGrant/Ethereal - which were in turn from X... - no licence issues.
 //
 
 const BENCHFENS = [
@@ -5214,6 +5604,7 @@ const BENCHFENS = [
 ];
 
 //}}}
+
 //{{{  uciSend
 
 function uciSend () {
@@ -5320,8 +5711,9 @@ function uciExec (commands, canYield) {
 
     switch (cmd) {
 
+      //{{{  isready
+
       case 'isready': {
-        // isready
 
         uciSend('readyok');
 
@@ -5329,9 +5721,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  position
+
       case 'position':
       case 'p': {
-        // position
 
         if (ttSize == 1) {
           newGame();
@@ -5369,9 +5763,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  go
+
       case 'go':
       case 'g': {
-        // go
 
         if (ttSize == 1) {
           newGame();
@@ -5453,9 +5849,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  ucinewgame
+
       case 'ucinewgame':
       case 'u': {
-        // ucinewgame
 
         newGame();
 
@@ -5463,9 +5861,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  setoption
+
       case 'setoption':
       case 'o': {
-        // setoption
 
         const opt = uciGetStr(tokens, 'name', '').toLowerCase();
 
@@ -5502,9 +5902,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  quit
+
       case 'quit':
       case 'q': {
-        // quit
 
         hostExit();
 
@@ -5512,15 +5914,19 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  stop
+
       case 'stop': {
-        // stop
 
         break;
 
       }
 
+      //}}}
+      //{{{  uci
+
       case 'uci': {
-        // uci
 
         if (getWeights() === '')
           uciSend('id name Lozza', BUILD, '(dev)');
@@ -5537,8 +5943,10 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  perft
+
       case 'perft': {
-        // perft
 
         uciExec('b');
 
@@ -5564,9 +5972,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  eval
+
       case 'eval':
       case 'e': {
-        // eval
 
         const e = netEval(rootNode, bdTurn);
 
@@ -5576,9 +5986,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  board
+
       case 'board':
       case 'b': {
-        // board
 
         uciSend(formatFen(bdTurn));
 
@@ -5586,9 +5998,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  bench
+
       case 'bench':
       case 'h': {
-        // bench
 
         silentMode = 1;
 
@@ -5642,8 +6056,10 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  qb
+
       case 'qb': {
-        // quick bench
 
         uciExec('bench warm 0');
 
@@ -5651,8 +6067,10 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  pt
+
       case 'pt': {
-        // perft tests
 
         let n = uciGetInt(tokens, 'n', PERFTFENS.length);
 
@@ -5708,8 +6126,10 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  et
+
       case 'et': {
-        // eval tests
 
         for (let i=0; i < BENCHFENS.length; i++) {
 
@@ -5735,9 +6155,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  net
+
       case 'net':
       case 'n': {
-        // network
 
         if (getWeights() === '')
           uciSend('weights file', NET_WEIGHTS_FILE);
@@ -5754,9 +6176,11 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  moves
+
       case 'moves':
       case 'm': {
-        // moves
 
         initNode(rootNode);
 
@@ -5783,8 +6207,10 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+      //{{{  datagen
+
       case 'datagen': {
-        // datagen
 
         if (nodeHost)
           datagen(tokens);
@@ -5793,8 +6219,9 @@ function uciExec (commands, canYield) {
 
       }
 
+      //}}}
+
       default: {
-        // ?
 
         uciSend('unknown command', cmd);
 
@@ -5803,12 +6230,11 @@ function uciExec (commands, canYield) {
       }
     }
   }
-
 }
 
 //}}}
+
 //{{{  command queue
-// command queue
 //
 // All incoming commands go through cmdQueue and are run in order by uciDrain.
 // While a search is in progress go yields after each rootSearch and
@@ -5820,6 +6246,8 @@ const cmdQueue = [];
 
 let cmdBusy    = 0;
 let stdinEnded = 0;
+
+//{{{  uciQueue
 
 function uciQueue (commands) {
 
@@ -5836,6 +6264,9 @@ function uciQueue (commands) {
 
 }
 
+//}}}
+//{{{  uciDrain
+
 async function uciDrain () {
 
   cmdBusy = 1;
@@ -5849,6 +6280,9 @@ async function uciDrain () {
     hostExit();
 
 }
+
+//}}}
+//{{{  pollQueue
 
 function pollQueue () {
 
@@ -5874,6 +6308,8 @@ function pollQueue () {
 
 }
 
+//}}}
+//{{{  yieldToHost
 // yieldToHost
 //
 // Must be a macrotask so stdin/onmessage events can run. In a web worker
@@ -5898,6 +6334,9 @@ function yieldToHost () {
 
 }
 
+//}}}
+//{{{  checkStop
+
 async function checkStop () {
 
   await yieldToHost();
@@ -5910,13 +6349,14 @@ async function checkStop () {
 
 //}}}
 
+//}}}
+
 //{{{  initUci
 
 function initUci () {
 
   if (nodeHost) {
-
-    // stdin
+    //{{{  node
 
     process.stdin.setEncoding('utf8');
 
@@ -5944,11 +6384,14 @@ function initUci () {
         hostExit();
     });
 
+    //}}}
   }
 
   else if (shellHost) {
-
-    // standalone binary: the shell delivers stdin a line at a time
+    //{{{  rust shell (not used atm)
+    //
+    // Standalone binary: the shell delivers stdin a line at a time.
+    //
 
     lozzaShell.onLine = function (line) {
       uciQueue(line);
@@ -5960,11 +6403,11 @@ function initUci () {
         hostExit();
     };
 
+    //}}}
   }
 
   else {
-
-    // web worker
+    //{{{  web worker
 
     onmessage = function(e) {
       uciQueue(e.data);
@@ -5972,6 +6415,7 @@ function initUci () {
 
     yieldChannel.port1.onmessage = function() { yieldResolve(); };
 
+    //}}}
   }
 
 }
@@ -6311,6 +6755,8 @@ function datagen (tokens) {
 //}}}
 //{{{  init
 
+//{{{  initOnce
+
 function initOnce () {
 
   initPrng();
@@ -6322,9 +6768,9 @@ function initOnce () {
 
 }
 
-initOnce();
+//}}}
 
-// command line arguments are commands, e.g. node lozza.js "go depth 10" q
+initOnce();
 
 const argv = nodeHost ? process.argv.slice(2) : (shellHost ? lozzaShell.argv : []);
 
@@ -6333,6 +6779,9 @@ for (let i=0; i < argv.length; i++)
 
 //}}}
 //{{{  weights
+//
+// Inserted by bin/release.sh. If '' they are loaded from NET_WEIGHTS_FILE.
+//
 
 function getWeights() {
   return '';
