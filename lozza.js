@@ -3986,9 +3986,9 @@ function updateHistory (node, depth, bestMove) {
 // three entries for a position is added to its static eval.
 //
 
-//{{{  corrHist
-
 const corrHist = new Int16Array(2 * 3 * CORR_SIZE);
+
+//{{{  corrGet
 
 function corrGet (turn) {
 
@@ -4376,7 +4376,7 @@ const temperatureScore = new Int32Array(MAX_LINES);
 
 let temperatureNum = 0;
 
-//{{{  tempertureSave
+//{{{  temperatureSave
 
 function temperatureSave () {
 
@@ -6780,7 +6780,7 @@ for (let i=0; i < argv.length; i++)
 //}}}
 //{{{  weights
 //
-// Inserted by bin/release.sh. If '' they are loaded from NET_WEIGHTS_FILE.
+// Inserted by bin/release.js. If '' they are loaded from NET_WEIGHTS_FILE.
 //
 
 function getWeights() {
