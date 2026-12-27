@@ -5,7 +5,7 @@ A Javascript UCI chess engine.
 ## Design
 
 - A single `.js` file that is easily deployed in your project/product.
-- A NNUE (net) evaluation and PVS search.  
+- A NNUE (net) evaluation and PVS search.
 - Lozza is functionally identical in a Web Worker and Node (or Bun).
 - The code is straight-forward and easy-to-tweak; users like to hack Lozza.
 - The net is booted from a random init of the weights and trained across nine generations of self-play.
@@ -49,7 +49,7 @@ Let me know if you would like binaries for different platforms and architectures
 - Lozza needs a rewrite/tidy. It's a little ugly with a 12x12 board inherited from my 1980s era engine and search is way behind the hobby coalface.
 - Lozza releases include binaries, but the main focus is a reasonably strong Javascript chess engine in a web/app embedded context.
 - The binaries are achieved by mechanically (same `bench`) transpiling Javascript to C.
-- The transpiler was written by Anthropic's Claude Fable 5.2. 
+- The transpiler was written by Anthropic's Claude Fable 5.2.
 - While I use SPRT, I do not SPRT-grind, but I'm sure there is a lot of Elo to be had if anybody has the inclination to do so with a Javascript engine.
 
 ## UCI protocol
@@ -91,12 +91,6 @@ Lozza implements a subset of the UCI protocol, together with some custom command
 - If `go` is sent before any `position` command the start position is used.
 - Commands are queued; while a search is running only `stop`, `isready` and `quit` are acted on (slowly at present), the rest run when the search finishes.
 - Any commands can be given as command line arguments, as shown in the Node section above.
-
-## Todo
-
-- Modern (to Lozza) search techniques like corrhists and conthists etc.
-- Simplify to a 8x8 or 0x88 board.
-- SEE.
 
 ## Acknowledgements
 
