@@ -63,6 +63,17 @@ const HISTORY_LMR_DIV   = 10303;  // a quiet's history changes its reduction by 
 
 const SE_DEPTH = 5;  // singular extensions from this depth
 
+const SEE_PRUNE_DEPTH  = 7;   // up to this depth the search leaves out moves that lose material, see search()
+const SEE_QUIET_MARGIN = 60;  // a quiet move may lose this much for each ply of depth
+const SEE_NOISY_MARGIN = 20;  // a capture this much times depth squared
+
+const TM_SOFT        = 0.6;   // soft limit as a part of the move's time budget, see go()
+const TM_MAX         = 2.5;   // the most a move may use, in budgets
+const TM_STABLE_BASE = 1.5;   // soft limit scale when the best move has just changed
+const TM_STABLE_STEP = 0.15;  // less for each iteration it has stayed the same, up to 4
+const TM_SHARE_BASE  = 1.45;  // soft limit scale is also (this - the best move's share of the nodes)
+const TM_SHARE_MULT  = 1.6;   // times this
+
 const CORR_SIZE  = 16384;            // entries in each correction table, a power of 2
 const CORR_MASK  = CORR_SIZE - 1;
 const CORR_GRAIN = 256;              // a correction of 1 is stored as this
@@ -2158,6 +2169,7 @@ function nodeStruct () {
   this.moves2 = new Uint32Array(MAX_MOVES);
   this.ranks2 = new Uint32Array(MAX_MOVES);
   this.quiets = new Uint32Array(MAX_MOVES);  // quiet moves searched without a cutoff, see updateHistory()
+  this.takes  = new Uint32Array(MAX_MOVES);  // captures searched without a cutoff, see updateCaptHistory()
 
   this.killer1     = 0;
   this.killer2     = 0;
@@ -2166,6 +2178,7 @@ function nodeStruct () {
   this.numMoves    = 0;
   this.numMoves2   = 0;
   this.numQuiets   = 0;
+  this.numTakes    = 0;
   this.prevBase    = CONT_NONE;  // row of contHistory for the move that led to this node, set by the parent
   this.next        = 0;
   this.hashMove    = 0;
@@ -2562,6 +2575,7 @@ function newGame() {
   ttInit();
   objHistory.fill(0);
   contHistory.fill(0);
+  captHistory.fill(0);
   corrHist.fill(0);
 
 }
@@ -2749,15 +2763,16 @@ function addCapture (node, move) {
 
     const victim = RANK_VECTOR[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];
     const attack = RANK_VECTOR[((move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS) & PIECE_MASK];
+    const rank   = captRank(move, victim, attack);
 
     if (victim > attack) {
       node.moves[node.numMoves]   = move;
-      node.ranks[node.numMoves++] = BASE_GOODTAKES + (victim << 6) - attack;
+      node.ranks[node.numMoves++] = BASE_GOODTAKES + rank;
     }
 
-    else if (victim === attack) {
+    else if (victim === attack || see(move, 0) !== 0) {
       node.moves[node.numMoves]   = move;
-      node.ranks[node.numMoves++] = BASE_EVENTAKES + (victim << 6) - attack;
+      node.ranks[node.numMoves++] = BASE_EVENTAKES + rank;
     }
 
     else {
@@ -2789,7 +2804,7 @@ function addCapture (node, move) {
 
       else {
         node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_BADTAKES + (victim << 6) - attack;
+        node.ranks[node.numMoves++] = BASE_BADTAKES + rank;
       }
 
     }
@@ -2886,15 +2901,16 @@ function addQMove (node, move) {
   else {
     const victim = RANK_VECTOR[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];
     const attack = RANK_VECTOR[((move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS) & PIECE_MASK];
+    const rank   = captRank(move, victim, attack);
 
     if (victim > attack)
-      node.ranks[n] = BASE_GOODTAKES + (victim << 6) - attack;
+      node.ranks[n] = BASE_GOODTAKES + rank;
 
-    else if (victim === attack)
-      node.ranks[n] = BASE_EVENTAKES + (victim << 6) - attack;
+    else if (victim === attack || see(move, 0) !== 0)
+      node.ranks[n] = BASE_EVENTAKES + rank;
 
     else
-      node.ranks[n] = BASE_BADTAKES + (victim << 6) - attack;
+      node.numMoves--;  // loses material, so leave it out
   }
 
 }
@@ -3076,6 +3092,7 @@ function genMoves (node, turn) {
   node.numMoves  = 0;
   node.numMoves2 = 0;
   node.numQuiets = 0;
+  node.numTakes  = 0;
   node.next      = 0;
 
   const b = bdB;
@@ -3977,6 +3994,67 @@ function updateHistory (node, depth, bestMove) {
 }
 
 //}}}
+//{{{  capthist
+//
+// The same idea for captures: a table indexed by the moving piece and its to square, then
+// the piece taken (0 for en passant). It only orders captures within their kind (good, even,
+// bad), ahead of most valuable victim, see captRank().
+//
+
+const captHistory = new Int16Array(CONT_SIZE * 8);
+
+//{{{  captIndex
+
+function captIndex (move) {
+
+  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
+  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+  const taken = ((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK;
+
+  return (HMAP[(frObj << 8) + to] << 3) + taken;
+
+}
+
+//}}}
+//{{{  captRank
+//
+// The rank of a capture within its kind, 0..999: victim (64 a step) less attacker as before,
+// and the history scaled to +/- 256.
+//
+
+function captRank (move, victim, attack) {
+
+  return 300 + (victim << 6) - attack + (captHistory[captIndex(move)] >> 6);
+
+}
+
+//}}}
+//{{{  updateCaptHistory
+//
+// A move caused a cutoff: reward it if it is a capture and penalise the captures searched before it.
+//
+
+function updateCaptHistory (node, depth, bestMove) {
+
+  const bonus = Math.min(Math.imul(22, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const takes = node.takes;
+  const num   = node.numTakes;
+
+  if ((bestMove & MOVE_NOISY_MASK) !== 0) {
+    const idx = captIndex(bestMove);
+    captHistory[idx] = historyStep(captHistory[idx], bonus);
+  }
+
+  for (let i=0; i < num; i++) {
+    const idx = captIndex(takes[i]);
+    captHistory[idx] = historyStep(captHistory[idx], -bonus);
+  }
+
+}
+
+//}}}
+
+//}}}
 //{{{  corrhist
 //
 // The static eval tends to be wrong in the same direction for positions that share a
@@ -4097,8 +4175,10 @@ const LMR_LOOKUP = new Uint8Array(MAX_PLY * MAX_MOVES);  // see initSearch()
 
 let statsStartTime = 0;
 let statsNodes     = 0;  // @i64
-let statsMoveTime  = 0;
-let statsHardTime  = 0;  // a fail low re-search may run past statsMoveTime but not past this
+let statsSoftTime  = 0;  // stop between id iterations when this has gone (scaled, see go()); 0 when not playing to a clock
+let statsMoveTime  = 0;  // stop mid search when this has gone
+let statsRootNodes = 0;  // @i64 nodes in the last complete rootSearch()
+let statsBestNodes = 0;  // @i64 those of them below its best move
 let statsSoftNodes = 0;  // stop between id iterations when reached
 let statsHardNodes = 0;  // stop mid search when reached
 let statsTimeOut   = 0;
@@ -4113,8 +4193,10 @@ function initStats () {
 
   statsStartTime = now();
   statsNodes     = 0;
+  statsSoftTime  = 0;
   statsMoveTime  = 0;
-  statsHardTime  = 0;
+  statsRootNodes = 0;
+  statsBestNodes = 0;
   statsSoftNodes = 0;
   statsHardNodes = 0;
   statsTimeOut   = 0;
@@ -4133,13 +4215,9 @@ function checkTime () {
 
     const elapsed = now() - statsStartTime;
 
-    if (statsBestMove && elapsed >= statsMoveTime)
-      statsTimeOut = 1;
+    // after a fail low there is no best move, but go() can fall back to the last exact result
 
-    // after a fail low there is no best move yet. rather than lose on time, stop at the
-    // hard limit and let go() fall back to the last exact result
-
-    else if (statsBestMove === 0 && multiPVNum > 0 && elapsed >= statsHardTime)
+    if ((statsBestMove !== 0 || multiPVNum > 0) && elapsed >= statsMoveTime)
       statsTimeOut = 1;
 
   }
@@ -4436,6 +4514,8 @@ async function go (maxPly, canYield) {
   let score       = 0;
   let delta       = 0;
   let depth       = 0;
+  let tmMove      = 0;  // the best move of the last iteration
+  let tmStable    = 0;  // and how many iterations it has been best for
 
   const numLines = temperature > 0 ? MAX_LINES : multiPV;
 
@@ -4547,6 +4627,32 @@ async function go (maxPly, canYield) {
     if (temperature > 0)
       temperatureSave();
 
+    //{{{  soft time limit
+    //
+    // Playing to a clock, stop here rather than start an iteration that is unlikely to finish.
+    // The limit is stretched when the best move has just changed or had a small share of the
+    // nodes (it is not settled) and shrunk when it has been best for a while with most of them.
+    //
+
+    if (statsSoftTime > 0 && numLines === 1 && statsBestMove !== 0) {
+
+      if (statsBestMove === tmMove)
+        tmStable++;
+      else {
+        tmStable = 0;
+        tmMove   = statsBestMove;
+      }
+
+      const share = statsRootNodes > 0 ? statsBestNodes / statsRootNodes : 1;
+      const scale = (TM_STABLE_BASE - TM_STABLE_STEP * Math.min(tmStable, 4)) * (TM_SHARE_BASE - share) * TM_SHARE_MULT;
+
+      if (now() - statsStartTime >= statsSoftTime * scale)
+        break;
+
+    }
+
+    //}}}
+
     // soft node limit: stop between iterations once the node count is reached
 
     if (statsBestMove && statsSoftNodes > 0 && statsNodes >= statsSoftNodes)
@@ -4597,46 +4703,213 @@ async function go (maxPly, canYield) {
 
 
 //}}}
-//{{{  quickSee
+//{{{  see
+//
+// Static exchange evaluation. see(move, threshold) is 1 if the captures that can follow
+// move on its to square leave the side moving at least threshold up, and 0 if not. Each
+// side takes with its least valuable piece and stops when taking again would lose. Pieces
+// lined up behind the ones used join in. Pins and checks are not looked at.
+//
+// The board is changed while the exchange is played out (pieces that take are lifted off
+// their squares so that the ones behind can be seen) and put back before returning.
+//
 
-const WB_OFFSET_DIAG1 = new Int8Array([-13, 13]);
-const WB_OFFSET_DIAG2 = new Int8Array([-11, 11]);
+const SEE_VALUE = new Int32Array([0, 100, 300, 300, 500, 900, 10000, 0]);  // by piece
+const SEE_RAYS  = new Int8Array([1, -1, 12, -12, 11, -11, 13, -13]);       // rook directions then bishop directions
 
-const QS = new Uint8Array([0,0,3,3,5,9,0]);
+const seeFront = new Int32Array(8);   // the first piece (or the edge) out along each ray from the to square
+const seeGone  = new Int32Array(32);  // squares emptied during the exchange
+const seeWas   = new Int32Array(32);  // and what was on them
 
-function quickSee (turn, move) {
+let seeNumGone = 0;
 
-  if ((move & MOVE_SPECIAL_MASK) !== 0)
-    return 0;
+//{{{  seeAttacker
+//
+// The square of col's least valuable piece that attacks to, or 0.
+//
 
-  const frObj   = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const frPiece = frObj & PIECE_MASK;
+function seeAttacker (to, col) {
 
-  if (frPiece === PAWN)
-    return 0;
+  const b = bdB;
 
-  const to    = (move & MOVE_TO_MASK   ) >>> MOVE_TO_BITS;
-  const toObj = (move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS;
+  //{{{  pawn
 
-  const cx = turn >>> 3;
+  const pawn = PAWN | col;
 
-  const nextTurn = turn ^ BLACK;
+  if (col === WHITE) {
+    if (b[to+11] === pawn) return to + 11;
+    if (b[to+13] === pawn) return to + 13;
+  }
+  else {
+    if (b[to-11] === pawn) return to - 11;
+    if (b[to-13] === pawn) return to - 13;
+  }
 
-  const p1 = (bdB[to + WB_OFFSET_DIAG1[cx]] === (PAWN | nextTurn)) | 0;
-  const p2 = (bdB[to + WB_OFFSET_DIAG2[cx]] === (PAWN | nextTurn)) | 0;
+  //}}}
+  //{{{  knight
 
-  if (toObj === 0 && (p1 !== 0 || p2 !== 0))
-    return -1;
+  const knight = KNIGHT | col;
 
-  const toPiece = toObj & PIECE_MASK;
-  const dodgy   = (QS[frPiece] > QS[toPiece]) | 0;
+  if (b[to-10] === knight) return to - 10;
+  if (b[to-23] === knight) return to - 23;
+  if (b[to-14] === knight) return to - 14;
+  if (b[to-25] === knight) return to - 25;
+  if (b[to+10] === knight) return to + 10;
+  if (b[to+23] === knight) return to + 23;
+  if (b[to+14] === knight) return to + 14;
+  if (b[to+25] === knight) return to + 25;
 
-  if (dodgy !== 0 && (p1 !== 0 || p2 !== 0))
-    return -1;
+  //}}}
+  //{{{  bishop, rook, queen
+
+  const bishop = BISHOP | col;
+
+  for (let r=4; r < 8; r++) {
+    if (b[seeFront[r]] === bishop)
+      return seeFront[r];
+  }
+
+  const rook = ROOK | col;
+
+  for (let r=0; r < 4; r++) {
+    if (b[seeFront[r]] === rook)
+      return seeFront[r];
+  }
+
+  const queen = QUEEN | col;
+
+  for (let r=0; r < 8; r++) {
+    if (b[seeFront[r]] === queen)
+      return seeFront[r];
+  }
+
+  //}}}
+  //{{{  king
+
+  const king = KING | col;
+
+  for (let r=0; r < 8; r++) {
+    if (b[to + SEE_RAYS[r]] === king)
+      return to + SEE_RAYS[r];
+  }
+
+  //}}}
 
   return 0;
 
 }
+
+//}}}
+//{{{  seeLift
+//
+// Take the piece on sq off the board and let the piece behind it see the to square.
+//
+
+function seeLift (sq) {
+
+  const b = bdB;
+
+  seeGone[seeNumGone]  = sq;
+  seeWas[seeNumGone++] = b[sq];
+
+  b[sq] = 0;
+
+  for (let r=0; r < 8; r++) {
+    if (seeFront[r] === sq) {
+      const d = SEE_RAYS[r];
+      let next = sq + d;
+      while (b[next] === 0)
+        next += d;
+      seeFront[r] = next;
+    }
+  }
+
+}
+
+//}}}
+//{{{  see
+
+function see (move, threshold) {
+
+  if ((move & (MOVE_CASTLE_MASK | MOVE_PROMOTE_MASK | MOVE_EPTAKE_MASK)) !== 0)
+    return (threshold <= 0) | 0;
+
+  const b       = bdB;
+  const fr      = (move & MOVE_FR_MASK)    >>> MOVE_FR_BITS;
+  const to      = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
+  const frObj   = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
+  const toPiece = ((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK;
+
+  // swap is what the side about to take would be down if it stopped now
+
+  let swap = SEE_VALUE[toPiece] - threshold;
+
+  if (swap < 0)
+    return 0;  // not enough even if the piece is not taken back
+
+  swap = SEE_VALUE[frObj & PIECE_MASK] - swap;
+
+  if (swap <= 0)
+    return 1;  // enough even if the piece is taken back for nothing
+
+  //{{{  play it out
+
+  for (let r=0; r < 8; r++)
+    seeFront[r] = 0;
+
+  seeNumGone = 0;
+  seeLift(fr);
+
+  for (let r=0; r < 8; r++) {
+    const d = SEE_RAYS[r];
+    let sq = to + d;
+    while (b[sq] === 0)
+      sq += d;
+    seeFront[r] = sq;
+  }
+
+  let col = frObj & COLOR_MASK;
+  let res = 1;
+
+  while (1) {
+
+    col ^= COLOR_MASK;
+
+    const sq = seeAttacker(to, col);
+
+    if (sq === 0)
+      break;
+
+    const piece = b[sq] & PIECE_MASK;
+
+    res ^= 1;
+
+    if (piece === KING) {
+      seeLift(sq);
+      if (seeAttacker(to, col ^ COLOR_MASK) !== 0)
+        res ^= 1;  // the king cannot take a defended piece
+      break;
+    }
+
+    swap = SEE_VALUE[piece] - swap;
+
+    if (swap < res)
+      break;
+
+    seeLift(sq);
+
+  }
+
+  for (let i=0; i < seeNumGone; i++)
+    b[seeGone[i]] = seeWas[i];
+
+  //}}}
+
+  return res;
+
+}
+
+//}}}
 
 //}}}
 //{{{  rootSearch
@@ -4663,6 +4936,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
   const oAlpha   = alpha;
   const inCheck  = isKingAttacked(nextTurn);
   const doLMR    = (depth >= 3) | 0;
+  const nodes0   = statsNodes;  // @i64
 
   let numLegalMoves = 0;
   let numPrunes     = 0;
@@ -4734,14 +5008,15 @@ function rootSearch (node, depth, turn, alpha, beta) {
     //}}}
 
     const nullWindow = (numLegalMoves > 1 || R) | 0;
+    const moveNodes0 = statsNodes;  // @i64
 
     score = alpha;
 
     if (nullWindow !== 0)
-      score = -search(node.childNode, depth+E-R-1, nextTurn, -alpha-1, -alpha);
+      score = -search(node.childNode, depth+E-R-1, nextTurn, -alpha-1, -alpha, 1);
 
     if (statsTimeOut === 0 && (nullWindow === 0 || score > alpha))
-      score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha);
+      score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha, 0);
 
     //{{{  unmake move
 
@@ -4768,6 +5043,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
         statsBestMove  = bestMove;
         statsBestScore = bestScore;
+        statsBestNodes = statsNodes - moveNodes0;
 
         //}}}
 
@@ -4778,6 +5054,8 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
+
+          updateCaptHistory(node, depth, bestMove);
 
           if (rootNumExcluded === 0)
             ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
@@ -4791,11 +5069,14 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
     if ((move & MOVE_NOISY_MASK) === 0)
       node.quiets[node.numQuiets++] = move;
+    else
+      node.takes[node.numTakes++] = move;
 
     //}}}
   }
 
-  rootNumLegal = numLegalMoves;
+  rootNumLegal   = numLegalMoves;
+  statsRootNodes = statsNodes - nodes0;
 
   if (rootNumExcluded !== 0)
     return bestScore;  // multipv - a restricted move set, so not the position's score; keep it out of the tt
@@ -4830,8 +5111,13 @@ function rootSearch (node, depth, turn, alpha, beta) {
 
 //}}}
 //{{{  search
+//
+// cutNode is 1 when the node is expected to fail high: it is searched with a null window and its
+// parent is not (so the first move of a cut node leads to a node where all moves should fail, and
+// so on down), or it is being searched to a reduced depth to see if it is worth a proper look.
+//
 
-function search (node, depth, turn, alpha, beta) {
+function search (node, depth, turn, alpha, beta, cutNode) {
 
   //{{{  housekeeping
 
@@ -4982,7 +5268,7 @@ function search (node, depth, turn, alpha, beta) {
     node.childNode.ueType   = UE_COPY;  // same pieces, so the child inherits our accumulators
     node.childNode.accDirty = 1;
 
-    score = -search(node.childNode, depth-R-1, nextTurn, -beta, -beta+1);
+    score = -search(node.childNode, depth-R-1, nextTurn, -beta, -beta+1, 0);
 
     uncacheA(node);
 
@@ -5002,6 +5288,7 @@ function search (node, depth, turn, alpha, beta) {
   const doFP   = (inCheck === 0 && depth <= 5) | 0;
   const doLMR  = (inCheck === 0 && depth >= 3) | 0;
   const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
+  const doSEE  = (inCheck === 0 && depth <= SEE_PRUNE_DEPTH) | 0;
   const doIIR  = (node.hashMove === 0 && depth > 3) | 0;
 
   let bestScore     = -INF;
@@ -5038,7 +5325,7 @@ function search (node, depth, turn, alpha, beta) {
     const sBeta = node.hashScore - depth;
 
     node.excluded = sMove;
-    score = search(node, (depth - 1) >> 1, turn, sBeta - 1, sBeta);
+    score = search(node, (depth - 1) >> 1, turn, sBeta - 1, sBeta, cutNode);
     node.excluded = 0;
     node.hashMove = sMove;
 
@@ -5074,6 +5361,22 @@ function search (node, depth, turn, alpha, beta) {
 
     if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 112)) < alpha)
       continue;
+
+    // moves that lose material: quiet moves to squares where the piece can be won, and the bad captures
+
+    if (doSEE !== 0 && numLegalMoves > 0 && alpha > -MINMATE) {
+
+      if (node.base <= BASE_PRUNABLE) {
+        if (see(move, -Math.imul(depth, SEE_QUIET_MARGIN)) === 0)
+          continue;
+      }
+
+      else if (node.base >= BASE_BADTAKES && node.base < BASE_CASTLING) {
+        if (see(move, -Math.imul(Math.imul(depth, depth), SEE_NOISY_MARGIN)) === 0)
+          continue;
+      }
+
+    }
 
     //}}}
 
@@ -5111,6 +5414,7 @@ function search (node, depth, turn, alpha, beta) {
       R = LMR_LOOKUP[(depth << 8) + numPrunes];
       if ((move & MOVE_NOISY_MASK) === 0)
         R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
+      R += cutNode;  // the move is not expected to matter
     }
 
     if (singular !== 0 && (move & MOVE_CLEAN_MASK) === singular)
@@ -5123,10 +5427,10 @@ function search (node, depth, turn, alpha, beta) {
     score = alpha;
 
     if (nullWindow !== 0)
-      score = -search(node.childNode, depth+E-R-1, nextTurn, -alpha-1, -alpha);
+      score = -search(node.childNode, depth+E-R-1, nextTurn, -alpha-1, -alpha, (R !== 0 || cutNode === 0) | 0);
 
     if (statsTimeOut === 0 && (nullWindow === 0 || score > alpha))
-      score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha);
+      score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha, (pvNode === 0 && cutNode === 0) | 0);
 
     //{{{  unmake move
 
@@ -5162,6 +5466,8 @@ function search (node, depth, turn, alpha, beta) {
           if ((move & MOVE_NOISY_MASK) === 0)
             updateHistory(node, depth, bestMove);
 
+          updateCaptHistory(node, depth, bestMove);
+
           if (excluded === 0) {
             ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
             if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && bestScore > ev && bestScore < MINMATE)
@@ -5177,6 +5483,8 @@ function search (node, depth, turn, alpha, beta) {
 
     if ((move & MOVE_NOISY_MASK) === 0)
       node.quiets[node.numQuiets++] = move;
+    else
+      node.takes[node.numTakes++] = move;
 
     //}}}
   }
@@ -5281,9 +5589,6 @@ function qSearch (node, depth, turn, alpha, beta) {
     //{{{  prune
 
     if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 186 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
-      continue;
-
-    if (quickSee(turn, move) < 0)
       continue;
 
     //}}}
@@ -5833,12 +6138,13 @@ function uciExec (commands, canYield) {
             statsMoveTime = 1;
         }
 
-        // hard limit for a fail low re-search: up to twice the soft limit but never more than half the clock
+        // playing to a clock: statsMoveTime is the budget so far. go() stops between iterations at a part
+        // of it (statsSoftTime) and the search stops at a few times it, but never more than half the clock
 
-        statsHardTime = statsMoveTime;
-
-        if (moveTime === 0 && totTime > 0)
-          statsHardTime = Math.max(statsMoveTime, Math.min(statsMoveTime * 2, (totTime / 2) | 0));
+        if (moveTime === 0 && totTime > 0) {
+          statsSoftTime = Math.max(statsMoveTime * TM_SOFT, 1) | 0;
+          statsMoveTime = Math.max(statsMoveTime, Math.min(statsMoveTime * TM_MAX, totTime / 2)) | 0;
+        }
 
         if (canYield)
           return go(depth, 1);
