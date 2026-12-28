@@ -60,8 +60,13 @@ const BASE_PRUNABLE   = BASE_BADTAKES;
 const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyStep()
 const HISTORY_BONUS_MAX = 1642;
 const HISTORY_LMR_DIV   = 10303;  // a quiet's history changes its reduction by history / this
+const HISTORY_PRUNE_DEPTH  = 4;     // to this depth, a quiet move is left out when its history is below
+const HISTORY_PRUNE_MARGIN = 3000;  // minus this a ply
 
 const SE_DEPTH = 5;  // singular extensions from this depth
+const PROBCUT_DEPTH  = 5;    // ProbCut from this depth
+const PROBCUT_MARGIN = 180;  // ... for captures that beat beta by this in a search 4 plies shallower
+const SE_DOUBLE = 20; // extend two plies when the other moves are this far below the lowered window
 
 const SEE_PRUNE_DEPTH  = 7;   // up to this depth the search leaves out moves that lose material, see search()
 const SEE_QUIET_MARGIN = 60;  // a quiet move may lose this much for each ply of depth
@@ -5289,6 +5294,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   const doLMR  = (inCheck === 0 && depth >= 3) | 0;
   const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
   const doSEE  = (inCheck === 0 && depth <= SEE_PRUNE_DEPTH) | 0;
+  const doHP   = (inCheck === 0 && depth <= HISTORY_PRUNE_DEPTH) | 0;
   const doIIR  = (node.hashMove === 0 && depth > 3) | 0;
 
   let bestScore     = -INF;
@@ -5297,6 +5303,55 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   let numLegalMoves = 0;
   let numPrunes     = 0;
 
+  //{{{  ProbCut
+  //
+  // If a capture that does not lose material beats beta by a margin in a search 4 plies
+  // shallower (after quiescence says the same) it will very likely beat beta at full depth,
+  // so cut. Not when the hash table already says the position is below that.
+  //
+
+  const pcBeta = beta + PROBCUT_MARGIN;
+
+  if (doBeta !== 0 && depth >= PROBCUT_DEPTH && beta > -MINMATE && (node.hashMove === 0 || node.hashDepth < depth - 3 || node.hashScore >= pcBeta)) {
+
+    genQMoves(node, turn);
+
+    while ((move = getNextMove(node)) !== 0) {
+
+      if (see(move, pcBeta - ev) === 0)
+        continue;
+
+      makeMoveA(node, move);
+
+      if (isKingAttacked(nextTurn) !== 0) {
+        unmakeMove(node, move);
+        uncacheA(node);
+        continue;
+      }
+
+      node.childNode.prevBase = contBase(move);
+
+      score = -qSearch(node.childNode, -1, nextTurn, -pcBeta, -pcBeta+1);
+
+      if (score >= pcBeta)
+        score = -search(node.childNode, depth-4, nextTurn, -pcBeta, -pcBeta+1, (cutNode === 0) | 0);
+
+      unmakeMove(node, move);
+      uncacheA(node);
+
+      if (statsTimeOut !== 0)
+        return 0;
+
+      if (score >= pcBeta) {
+        ttPut(TT_BETA, depth-3, score, move, node.ply, alpha, beta, rawEv);
+        return score;
+      }
+
+    }
+
+  }
+
+  //}}}
   //{{{  IIR
   //
   // https://www.talkchess.com/forum3/viewtopic.php?f=7&t=74769
@@ -5313,11 +5368,13 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   //
   // When the hash move has a lower bound from a deep enough search, search the other
   // moves to a reduced depth against a window a little below that score. If none of
-  // them gets there the hash move is singular and is extended by a ply. If one does
+  // them gets there the hash move is singular and is extended by a ply, or by two when
+  // they all fall short by SE_DOUBLE as well (not at PV nodes). If one does
   // and even the lowered window is not below beta, two moves beat beta, so cut.
   //
 
-  let singular = 0;
+  let singular  = 0;
+  let singularE = 1;
 
   if (depth >= SE_DEPTH && excluded === 0 && node.hashMove !== 0 && node.hashDepth >= depth - 3 && node.hashType !== TT_ALPHA && Math.abs(node.hashScore) < MINMATE && node.ply < Math.imul(statsRootDepth, 2)) {
 
@@ -5332,8 +5389,11 @@ function search (node, depth, turn, alpha, beta, cutNode) {
     if (statsTimeOut !== 0)
       return 0;
 
-    if (score < sBeta)
+    if (score < sBeta) {
       singular = sMove;
+      if (pvNode === 0 && score < sBeta - SE_DOUBLE)
+        singularE = 2;
+    }
 
     else if (sBeta >= beta)
       return sBeta;
@@ -5360,6 +5420,9 @@ function search (node, depth, turn, alpha, beta, cutNode) {
       continue;
 
     if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 112)) < alpha)
+      continue;
+
+    if (doHP !== 0 && prune !== 0 && getHistory(move, node.prevBase, prev2Base(node)) < -Math.imul(depth, HISTORY_PRUNE_MARGIN))
       continue;
 
     // moves that lose material: quiet moves to squares where the piece can be won, and the bad captures
@@ -5418,7 +5481,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
     }
 
     if (singular !== 0 && (move & MOVE_CLEAN_MASK) === singular)
-      E = 1;
+      E = singularE;
 
     //}}}
 
