@@ -57,20 +57,25 @@ const BASE_BADTAKES   = BASE_CASTLING   - 1000;
 const BASE_HISSLIDE   = 1000000;  // added to the signed history so that slide ranks are always positive
 const BASE_PRUNABLE   = BASE_BADTAKES;
 
-const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyStep()
-const HISTORY_BONUS_MAX = 1642;
-const HISTORY_LMR_DIV   = 10303;  // a quiet's history changes its reduction by history / this
-const HISTORY_PRUNE_DEPTH  = 4;     // to this depth, a quiet move is left out when its history is below
-const HISTORY_PRUNE_MARGIN = 3000;  // minus this a ply
+const HISTORY_MAX          = 16384;  // history stays within +/- this, see historyStep()
+const HISTORY_BONUS_MAX    = 1731;
+const HISTORY_LMR_DIV      = 9783;   // a quiet's history changes its reduction by history / this
+const HISTORY_PRUNE_DEPTH  = 5;      // to this depth, a quiet move is left out when its history is below
+const HISTORY_PRUNE_MARGIN = 3036;   // minus this a ply
 
-const SE_DEPTH = 5;  // singular extensions from this depth
-const PROBCUT_DEPTH  = 5;    // ProbCut from this depth
-const PROBCUT_MARGIN = 180;  // ... for captures that beat beta by this in a search 4 plies shallower
-const SE_DOUBLE = 20; // extend two plies when the other moves are this far below the lowered window
+const LMR_CUT = 111;  // late move reductions, in 1/100 plies: more at cut nodes
+const LMR_PV  = 47;   // ... less at PV nodes
+const LMR_IMP = 34;   // ... less when the eval is improving
 
-const SEE_PRUNE_DEPTH  = 7;   // up to this depth the search leaves out moves that lose material, see search()
-const SEE_QUIET_MARGIN = 60;  // a quiet move may lose this much for each ply of depth
-const SEE_NOISY_MARGIN = 20;  // a capture this much times depth squared
+const SE_DEPTH  = 4;   // singular extensions from this depth
+const SE_DOUBLE = 16;  // extend two plies when the other moves are this far below the lowered window
+
+const PROBCUT_DEPTH  = 3;    // ProbCut from this depth
+const PROBCUT_MARGIN = 171;  // ... for captures that beat beta by this in a search 4 plies shallower
+
+const SEE_PRUNE_DEPTH  = 8;   // up to this depth the search leaves out moves that lose material, see search()
+const SEE_QUIET_MARGIN = 64;  // a quiet move may lose this much for each ply of depth
+const SEE_NOISY_MARGIN = 17;  // a capture this much times depth squared
 
 const TM_SOFT        = 0.6;   // soft limit as a part of the move's time budget, see go()
 const TM_MAX         = 2.5;   // the most a move may use, in budgets
@@ -83,6 +88,7 @@ const CORR_SIZE  = 16384;            // entries in each correction table, a powe
 const CORR_MASK  = CORR_SIZE - 1;
 const CORR_GRAIN = 256;              // a correction of 1 is stored as this
 const CORR_MAX   = 32 * CORR_GRAIN;  // limit of a table entry
+const CORR_DIV   = 241;              // the correction is the sum of the three entries / this (tuned, a little more than 1 each)
 
 const CONT_SIZE = 768;                    // 12 pieces x 64 squares, see HMAP
 const CONT_NONE = CONT_SIZE * CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
@@ -3985,7 +3991,7 @@ function getHistory (move, c1, c2) {
 
 function updateHistory (node, depth, bestMove) {
 
-  const bonus  = Math.min(Math.imul(22, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const bonus  = Math.min(Math.imul(28, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
   const quiets = node.quiets;
   const num    = node.numQuiets;
   const c1     = node.prevBase;
@@ -4041,7 +4047,7 @@ function captRank (move, victim, attack) {
 
 function updateCaptHistory (node, depth, bestMove) {
 
-  const bonus = Math.min(Math.imul(22, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const bonus = Math.min(Math.imul(28, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
   const takes = node.takes;
   const num   = node.numTakes;
 
@@ -4066,7 +4072,7 @@ function updateCaptHistory (node, depth, bestMove) {
 // pawn structure, or that share the pieces of one side. For each side to move there is
 // a table for each of the three keys in corrKeys, holding a running average of how far
 // the search score was from the static eval (in units of 1/CORR_GRAIN). The sum of the
-// three entries for a position is added to its static eval.
+// three entries for a position, over CORR_DIV, is added to its static eval.
 //
 
 const corrHist = new Int16Array(2 * 3 * CORR_SIZE);
@@ -4081,7 +4087,7 @@ function corrGet (turn) {
             + corrHist[base + CORR_SIZE     + (corrKeys[1] & CORR_MASK)]
             + corrHist[base + 2 * CORR_SIZE + (corrKeys[2] & CORR_MASK)];
 
-  return (sum / CORR_GRAIN) | 0;
+  return (sum / CORR_DIV) | 0;
 
 }
 
@@ -4174,7 +4180,7 @@ function evaluate (node, turn) {
 //}}}
 //{{{  search
 
-const LMR_LOOKUP = new Uint8Array(MAX_PLY * MAX_MOVES);  // see initSearch()
+const LMR_LOOKUP = new Uint16Array(MAX_PLY * MAX_MOVES);  // in 1/100 plies, see initSearch()
 
 //{{{  stats
 
@@ -4541,7 +4547,7 @@ async function go (maxPly, canYield) {
 
       alpha = -INF;
       beta  = INF;
-      delta = 8;
+      delta = 11;
       depth = ply;
 
       if (ply >= 4 && pvIdx < multiPVNum) {
@@ -5005,9 +5011,10 @@ function rootSearch (node, depth, turn, alpha, beta) {
     }
 
     else if (doLMR !== 0 && numLegalMoves > 4) {
-      R = LMR_LOOKUP[(depth << 8) + numPrunes];
+      R = LMR_LOOKUP[(depth << 8) + numPrunes];  // in 1/100 plies
       if ((move & MOVE_NOISY_MASK) === 0)
-        R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
+        R -= (Math.imul(getHistory(move, node.prevBase, prev2Base(node)), 100) / HISTORY_LMR_DIV) | 0;  // good history reduces less, bad more
+      R = Math.max((R / 100) | 0, 0);
     }
 
     //}}}
@@ -5226,7 +5233,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   //}}}
   //{{{  beta prune
 
-  if (doBeta !== 0 && depth <= 8 && (ev - Math.imul(depth, 77)) >= (beta - Math.imul(improving, 59)))
+  if (doBeta !== 0 && depth <= 8 && (ev - Math.imul(depth, 59)) >= (beta - Math.imul(improving, 48)))
     return ev;
 
   //}}}
@@ -5254,7 +5261,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
     // the first part is in 1/64 plies: more when improving and at depth. then more when well above beta
 
-    R = ((178 + Math.imul(improving, 43) + Math.imul(depth, 14)) >> 6) + Math.min(((ev - beta) / 187) | 0, 3);
+    R = ((182 + Math.imul(improving, 44) + Math.imul(depth, 15)) >> 6) + Math.min(((ev - beta) / 166) | 0, 3);
 
     loHash ^= loEP[bdEp];
     hiHash ^= hiEP[bdEp];
@@ -5290,7 +5297,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   //}}}
 
   const oAlpha = alpha;
-  const doFP   = (inCheck === 0 && depth <= 5) | 0;
+  const doFP   = (inCheck === 0 && depth <= 6) | 0;
   const doLMR  = (inCheck === 0 && depth >= 3) | 0;
   const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
   const doSEE  = (inCheck === 0 && depth <= SEE_PRUNE_DEPTH) | 0;
@@ -5379,7 +5386,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   if (depth >= SE_DEPTH && excluded === 0 && node.hashMove !== 0 && node.hashDepth >= depth - 3 && node.hashType !== TT_ALPHA && Math.abs(node.hashScore) < MINMATE && node.ply < Math.imul(statsRootDepth, 2)) {
 
     const sMove = node.hashMove;
-    const sBeta = node.hashScore - depth;
+    const sBeta = node.hashScore - (depth >> 1);
 
     node.excluded = sMove;
     score = search(node, (depth - 1) >> 1, turn, sBeta - 1, sBeta, cutNode);
@@ -5416,10 +5423,10 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
     const prune = (numLegalMoves > 0 && node.base <= BASE_PRUNABLE && alpha > -MINMATE) | 0;
 
-    if (doLMP !== 0 && prune !== 0 && numPrunes > Math.imul(depth, 4))
+    if (doLMP !== 0 && prune !== 0 && numPrunes > Math.imul(depth, 3))
       continue;
 
-    if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 112)) < alpha)
+    if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 121)) < alpha)
       continue;
 
     if (doHP !== 0 && prune !== 0 && getHistory(move, node.prevBase, prev2Base(node)) < -Math.imul(depth, HISTORY_PRUNE_MARGIN))
@@ -5474,10 +5481,13 @@ function search (node, depth, turn, alpha, beta, cutNode) {
     }
 
     else if (doLMR !== 0 && numLegalMoves > 4) {
-      R = LMR_LOOKUP[(depth << 8) + numPrunes];
+      R = LMR_LOOKUP[(depth << 8) + numPrunes];  // in 1/100 plies
       if ((move & MOVE_NOISY_MASK) === 0)
-        R = Math.max(R - ((getHistory(move, node.prevBase, prev2Base(node)) / HISTORY_LMR_DIV) | 0), 0);  // good history reduces less, bad more
-      R += cutNode;  // the move is not expected to matter
+        R -= (Math.imul(getHistory(move, node.prevBase, prev2Base(node)), 100) / HISTORY_LMR_DIV) | 0;  // good history reduces less, bad more
+      R += Math.imul(cutNode, LMR_CUT);  // the move is not expected to matter
+      R -= Math.imul(pvNode, LMR_PV);
+      R -= Math.imul(improving, LMR_IMP);
+      R = Math.max((R / 100) | 0, 0);
     }
 
     if (singular !== 0 && (move & MOVE_CLEAN_MASK) === singular)
@@ -5651,7 +5661,7 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     //{{{  prune
 
-    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 186 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
+    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 190 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
       continue;
 
     //}}}
@@ -5863,7 +5873,7 @@ function initSearch () {
 
   for (let p=0; p < MAX_PLY; p++) {
     for (let m=0; m < MAX_MOVES; m++) {
-      LMR_LOOKUP[(p << 8) + m] = ((102 + Math.imul(p, 18) + Math.imul(m, 7)) / 100) | 0;  // in 1/100 plies. stride MAX_MOVES
+      LMR_LOOKUP[(p << 8) + m] = 100 + Math.imul(p, 12) + Math.imul(m, 6);  // in 1/100 plies. stride MAX_MOVES
     }
   }
 
