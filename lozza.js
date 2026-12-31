@@ -43,6 +43,7 @@ const TT_EMPTY = 0;
 const TT_EXACT = 1;
 const TT_BETA  = 2;
 const TT_ALPHA = 3;
+const TT_PV    = 4;  // or'd into the type given to ttPut(): the position was searched as a PV node
 
 const BASE_HASH       = UINT32_MAX;
 const BASE_PROMOTES   = BASE_HASH       - 1000;
@@ -64,7 +65,7 @@ const HISTORY_PRUNE_DEPTH  = 5;      // to this depth, a quiet move is left out 
 const HISTORY_PRUNE_MARGIN = 3036;   // minus this a ply
 
 const LMR_CUT = 111;  // late move reductions, in 1/100 plies: more at cut nodes
-const LMR_PV  = 47;   // ... less at PV nodes
+const LMR_PV  = 47;   // ... less at nodes that are or were on a PV
 const LMR_IMP = 34;   // ... less when the eval is improving
 
 const SE_DEPTH  = 4;   // singular extensions from this depth
@@ -372,7 +373,7 @@ function myround(x) {
 }
 
 function now() {
-  return performance.now() | 0;
+  return Math.floor(performance.now());  // not | 0: that goes negative after 24.8 days
 }
 
 //}}}
@@ -1353,16 +1354,43 @@ function formatFen (turn) {
   //}}}
   //{{{  rights
 
+  // K and Q mean the outermost rook on that side of the king, as position() reads them. A right
+  // that belongs to another rook (Chess960) is written as that rook's file letter.
+
   if (bdRights) {
+
     fen += ' ';
-    if (bdRights & WHITE_RIGHTS_KING)
-      fen += 'K';
-    if (bdRights & WHITE_RIGHTS_QUEEN)
-      fen += 'Q';
-    if (bdRights & BLACK_RIGHTS_KING)
-      fen += 'k';
-    if (bdRights & BLACK_RIGHTS_QUEEN)
-      fen += 'q';
+
+    for (let side=0; side < 4; side++) {
+
+      if ((bdRights & (1 << side)) === 0)
+        continue;
+
+      const col    = side < 2 ? WHITE : BLACK;
+      const a      = col === WHITE ? A1 : A8;  // the a file square of the back rank
+      const rook   = ROOK | col;
+      const kingSq = castleKingFr[side];
+      const rookSq = castleRookFr[side];
+
+      let outer = 0;
+
+      if ((side & 1) === 0) {
+        for (let sq = a + 7; sq > kingSq && outer === 0; sq--)
+          if (bdB[sq] === rook)
+            outer = sq;
+      }
+
+      else {
+        for (let sq = a; sq < kingSq && outer === 0; sq++)
+          if (bdB[sq] === rook)
+            outer = sq;
+      }
+
+      const code = rookSq === outer ? ((side & 1) === 0 ? 107 : 113) : 97 + rookSq - a;  // k, q or the file letter
+
+      fen += String.fromCharCode(col === WHITE ? code - 32 : code);  // upper case for white
+
+    }
   }
 
   else
@@ -1430,17 +1458,13 @@ function flipFen (fen) {  // @types fen:str
   let castling = '';
 
   for (let i=0; i < parts[2].length; i++) {
-    const ch = parts[2].charAt(i);
-    if (ch == 'K')
-      castling += 'k';
-    else if (ch == 'Q')
-      castling += 'q';
-    else if (ch == 'k')
-      castling += 'K';
-    else if (ch == 'q')
-      castling += 'Q';
+    const c = parts[2].charCodeAt(i);  // K, Q or a file letter in either case, or -
+    if (c >= 65 && c <= 90)
+      castling += String.fromCharCode(c + 32);
+    else if (c >= 97 && c <= 122)
+      castling += String.fromCharCode(c - 32);
     else
-      castling += ch;
+      castling += parts[2].charAt(i);
   }
 
   //}}}
@@ -2197,6 +2221,7 @@ function nodeStruct () {
   this.hashScore   = 0;  // these three are only valid when hashMove is set
   this.hashDepth   = 0;
   this.hashType    = 0;
+  this.hashPv      = 0;  // TT_PV if the hash entry was stored on a PV, else 0. always set by ttGet()
   this.excluded    = 0;  // the move a singular search leaves out, see search()
   this.base        = 0;
   this.inCheck     = 0;
@@ -2458,12 +2483,24 @@ function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
 }
 
 //}}}
+//{{{  ttPrefetch
+//
+// Does nothing here. In the C build (tools/lozza2c) a call asks the CPU to start loading
+// tt[i], so that the bucket of the position just made is in the cache by the time the
+// child node looks at it.
+//
+
+function ttPrefetch (i) {
+}
+
+//}}}
 //{{{  ttGet
 
 function ttGet (node, depth, alpha, beta) {
 
   node.hashMove = 0;
   node.hashEval = INF;
+  node.hashPv   = 0;
 
   const slot = ttSlot();
 
@@ -2489,7 +2526,9 @@ function ttGet (node, depth, alpha, beta) {
 
   node.hashEval = (data << 16) >> 16;
 
-  const type = (info >>> 8) & 0xFF;
+  const type = (info >>> 8) & 3;
+
+  node.hashPv = (info >>> 8) & TT_PV;
 
   var score = data >> 16;
 
@@ -2601,7 +2640,7 @@ function newGame() {
 
 function formatMove (move) {
 
-  let moveStr = 'NULL';
+  let moveStr = '0000';  // the UCI null move, sent as bestmove when there is no legal move
 
   if (move !== 0) {
 
@@ -4968,6 +5007,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
   const inCheck  = isKingAttacked(nextTurn);
   const doLMR    = (depth >= 3) | 0;
   const nodes0   = statsNodes;  // @i64
+  const pvFlag   = TT_PV;       // for ttPut(): the root is on the PV
 
   let numLegalMoves = 0;
   let numPrunes     = 0;
@@ -4995,6 +5035,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
       continue;  // multipv: already a line in this iteration
 
     makeMoveA(node, move);
+    ttPrefetch((loHash & ttMask) << TT_SHIFT);
 
     //{{{  legal?
 
@@ -5090,7 +5131,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
           updateCaptHistory(node, depth, bestMove);
 
           if (rootNumExcluded === 0)
-            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+            ttPut(TT_BETA | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
 
           return bestScore;
 
@@ -5128,12 +5169,12 @@ function rootSearch (node, depth, turn, alpha, beta) {
   //{{{  update tt and return
 
   if (bestScore > oAlpha) {
-    ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+    ttPut(TT_EXACT | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     return bestScore;
   }
 
   else {
-    ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+    ttPut(TT_ALPHA | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     return bestScore;
   }
 
@@ -5225,14 +5266,31 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
   //}}}
 
+  const ttPv   = (pvNode !== 0 || node.hashPv !== 0) | 0;  // on a PV now or in an earlier search
+  const pvFlag = Math.imul(ttPv, TT_PV);                   // for ttPut(): keep it in the hash table
   const doBeta = ((pvNode === 0 && inCheck === 0 && beta < MINMATE && excluded === 0)) | 0;
 
   let R = 0;
   let E = 0;
 
-  const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
+  const ttHit = (node.hashEval !== INF) | 0;  // the other hash fields of the node are only set on a hit
+  const rawEv = ttHit !== 0 ? node.hashEval : evaluate(node, turn);
   const ev    = rawEv + corrGet(node, turn);  // see corrHist; the hash table keeps rawEv
 
+  //{{{  ttEv
+  //
+  // A hash score from a search is a better guess than the eval when its bound is on the right
+  // side of it. ttEv is used in the pruning tests; ev stays the eval for improving and corrHist.
+  //
+
+  let ttEv = ev;
+
+  if (ttHit !== 0 && excluded === 0 && Math.abs(node.hashScore) < MINMATE) {
+    if (node.hashType === TT_EXACT || (node.hashType === TT_BETA && node.hashScore > ev) || (node.hashType === TT_ALPHA && node.hashScore < ev))
+      ttEv = node.hashScore;
+  }
+
+  //}}}
   //{{{  improving
 
   var improving = 0;
@@ -5253,8 +5311,8 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   //}}}
   //{{{  beta prune
 
-  if (doBeta !== 0 && depth <= 8 && (ev - Math.imul(depth, 59)) >= (beta - Math.imul(improving, 48)))
-    return ev;
+  if (doBeta !== 0 && depth <= 8 && (ttEv - Math.imul(depth, 59)) >= (beta - Math.imul(improving, 48)))
+    return ttEv;
 
   //}}}
   //{{{  alpha prune
@@ -5279,11 +5337,11 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
   const pieces = turn === WHITE ? wCount - wCounts[PAWN] : bCount - bCounts[PAWN];  // king included
 
-  if (doBeta !== 0 && depth > 2 && ev > beta && pieces > 1) {
+  if (doBeta !== 0 && depth > 2 && ttEv > beta && pieces > 1) {
 
     // the first part is in 1/64 plies: more when improving and at depth. then more when well above beta
 
-    R = ((182 + Math.imul(improving, 44) + Math.imul(depth, 15)) >> 6) + Math.min(((ev - beta) / 166) | 0, 3);
+    R = ((182 + Math.imul(improving, 44) + Math.imul(depth, 15)) >> 6) + Math.min(((ttEv - beta) / 166) | 0, 3);
 
     loHash ^= loEP[bdEp];
     hiHash ^= hiEP[bdEp];
@@ -5372,7 +5430,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
         return 0;
 
       if (score >= pcBeta) {
-        ttPut(TT_BETA, depth-3, score, move, node.ply, alpha, beta, rawEv);
+        ttPut(TT_BETA | pvFlag, depth-3, score, move, node.ply, alpha, beta, rawEv);
         return score;
       }
 
@@ -5448,8 +5506,10 @@ function search (node, depth, turn, alpha, beta, cutNode) {
     if (doLMP !== 0 && prune !== 0 && numPrunes > Math.imul(depth, 3))
       continue;
 
-    if (doFP !== 0 && prune !== 0 && (ev + Math.imul(depth, 121)) < alpha)
+    if (doFP !== 0 && prune !== 0 && (ttEv + Math.imul(depth, 121)) < alpha) {
+      bestScore = Math.max(bestScore, ttEv + Math.imul(depth, 121));  // fail soft: the most the move is taken to be worth
       continue;
+    }
 
     if (doHP !== 0 && prune !== 0 && getHistory(move, node.prevBase, prev2Base(node)) < -Math.imul(depth, HISTORY_PRUNE_MARGIN))
       continue;
@@ -5473,6 +5533,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
     //}}}
 
     makeMoveA(node, move);
+    ttPrefetch((loHash & ttMask) << TT_SHIFT);
 
     //{{{  legal?
 
@@ -5507,7 +5568,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
       if ((move & MOVE_NOISY_MASK) === 0)
         R -= (Math.imul(getHistory(move, node.prevBase, prev2Base(node)), 100) / HISTORY_LMR_DIV) | 0;  // good history reduces less, bad more
       R += Math.imul(cutNode, LMR_CUT);  // the move is not expected to matter
-      R -= Math.imul(pvNode, LMR_PV);
+      R -= Math.imul(ttPv, LMR_PV);
       R -= Math.imul(improving, LMR_IMP);
       R = Math.max((R / 100) | 0, 0);
     }
@@ -5564,7 +5625,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
           updateCaptHistory(node, depth, bestMove);
 
           if (excluded === 0) {
-            ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+            ttPut(TT_BETA | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
             if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && bestScore > ev && bestScore < MINMATE)
               corrUpdate(node, turn, depth, bestScore - ev);
           }
@@ -5612,13 +5673,13 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   // material or the score is only a bound on the wrong side of the eval.
 
   if (bestScore > oAlpha) {
-    ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+    ttPut(TT_EXACT | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && Math.abs(bestScore) < MINMATE)
       corrUpdate(node, turn, depth, bestScore - ev);
     return bestScore;
   }
   else {
-    ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
+    ttPut(TT_ALPHA | pvFlag, depth, bestScore, 0, node.ply, alpha, beta, rawEv);  // no move beat alpha, so there is none worth trying first
     if (inCheck === 0 && bestScore < ev && bestScore > -MINMATE)
       corrUpdate(node, turn, depth, bestScore - ev);
     return bestScore;
@@ -5668,6 +5729,8 @@ function qSearch (node, depth, turn, alpha, beta) {
   if (ev >= alpha)
     alpha = ev;
 
+  let bestScore = ev;  // fail soft: the best of standing pat and the captures, which may be below alpha
+
   node.inCheck = 0;  // but not used
 
   cache(node);
@@ -5683,12 +5746,18 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     //{{{  prune
 
-    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0 && ev + 190 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK] < alpha)
-      continue;
+    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0) {
+      const most = ev + 190 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];  // the most the capture is taken to be worth
+      if (most < alpha) {
+        bestScore = Math.max(bestScore, most);
+        continue;
+      }
+    }
 
     //}}}
 
     makeMoveA(node, move);
+    ttPrefetch((loHash & ttMask) << TT_SHIFT);
 
     //{{{  legal?
 
@@ -5715,23 +5784,28 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     //}}}
 
-    if (score > alpha) {
+    if (score > bestScore) {
 
-      if (score >= beta) {
-        ttPut(TT_BETA, 0, beta, 0, node.ply, alpha, beta, rawEv);
-        return score;
+      bestScore = score;
+
+      if (score > alpha) {
+
+        if (score >= beta) {
+          ttPut(TT_BETA | node.hashPv, 0, score, 0, node.ply, alpha, beta, rawEv);
+          return score;
+        }
+
+        alpha = score;
+
       }
-
-      alpha = score;
-
     }
 
     //}}}
   }
 
-  ttPut(TT_ALPHA, 0, alpha, 0, node.ply, alpha, beta, rawEv);
+  ttPut(TT_ALPHA | node.hashPv, 0, bestScore, 0, node.ply, alpha, beta, rawEv);
 
-  return alpha;
+  return bestScore;
 
 }
 
@@ -5753,10 +5827,7 @@ function perft (node, depth, turn) {
 
   node.inCheck = inCheck;
 
-  node.rights = bdRights;
-  node.ep     = bdEp;
-  node.repLo  = repLo;
-  node.repHi  = repHi;
+  cache(node);
 
   genMoves(node, turn);
 
@@ -5769,11 +5840,7 @@ function perft (node, depth, turn) {
     if ((move & MOVE_LEGAL_MASK) === 0 && isKingAttacked(nextTurn) !== 0) {
 
       unmakeMove(node, move);
-
-      bdRights = node.rights;
-      bdEp     = node.ep;
-      repLo    = node.repLo;
-      repHi    = node.repHi;
+      uncacheA(node);
 
       continue;
 
@@ -5784,11 +5851,7 @@ function perft (node, depth, turn) {
     // unmake move
 
     unmakeMove(node, move);
-
-    bdRights = node.rights;
-    bdEp     = node.ep;
-    repLo    = node.repLo;
-    repHi    = node.repHi;
+    uncacheA(node);
 
   }
 
@@ -5940,6 +6003,9 @@ function hostExit () {
 
   else if (shellHost)
     lozzaShell.exit(0);
+
+  else if (typeof importScripts === 'function')  // a Web Worker ends itself
+    close();
 
 }
 
@@ -6274,7 +6340,7 @@ function uciExec (commands, canYield) {
 
         if (opt == 'hash') {
 
-          const mb = Math.max(uciGetInt(tokens, 'value', ttDefault), 1);
+          const mb = Math.min(Math.max(uciGetInt(tokens, 'value', ttDefault), 1), 1024);
 
           ttResize(mb);
 
