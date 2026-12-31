@@ -2588,6 +2588,7 @@ function newGame() {
   contHistory.fill(0);
   captHistory.fill(0);
   corrHist.fill(0);
+  contCorr.fill(0);
 
 }
 
@@ -4074,18 +4075,33 @@ function updateCaptHistory (node, depth, bestMove) {
 // the search score was from the static eval (in units of 1/CORR_GRAIN). The sum of the
 // three entries for a position, over CORR_DIV, is added to its static eval.
 //
+// contCorr is a fourth table of the same kind, keyed by the last two moves (the piece and
+// to square of each, as in contHistory), which also say whose turn it is.
+//
 
 const corrHist = new Int16Array(2 * 3 * CORR_SIZE);
+const contCorr = new Int16Array((CONT_SIZE + 1) * (CONT_SIZE + 1));
+
+//{{{  contCorrIndex
+
+function contCorrIndex (node) {
+
+  return Math.imul((node.prevBase / CONT_SIZE) | 0, CONT_SIZE + 1) + ((prev2Base(node) / CONT_SIZE) | 0);
+
+}
+
+//}}}
 
 //{{{  corrGet
 
-function corrGet (turn) {
+function corrGet (node, turn) {
 
   const base = Math.imul(turn >>> 3, 3 * CORR_SIZE);
 
   const sum = corrHist[base                 + (corrKeys[0] & CORR_MASK)]
             + corrHist[base + CORR_SIZE     + (corrKeys[1] & CORR_MASK)]
-            + corrHist[base + 2 * CORR_SIZE + (corrKeys[2] & CORR_MASK)];
+            + corrHist[base + 2 * CORR_SIZE + (corrKeys[2] & CORR_MASK)]
+            + contCorr[contCorrIndex(node)];
 
   return (sum / CORR_DIV) | 0;
 
@@ -4097,7 +4113,7 @@ function corrGet (turn) {
 // diff is the search score minus the (corrected) static eval. Deeper searches count for more.
 //
 
-function corrUpdate (turn, depth, diff) {
+function corrUpdate (node, turn, depth, diff) {
 
   const base   = Math.imul(turn >>> 3, 3 * CORR_SIZE);
   const weight = Math.min(depth + 1, 16);
@@ -4108,6 +4124,10 @@ function corrUpdate (turn, depth, diff) {
     const v   = ((Math.imul(corrHist[idx], 256 - weight) + target) / 256) | 0;
     corrHist[idx] = Math.max(Math.min(v, CORR_MAX), -CORR_MAX);
   }
+
+  const idx = contCorrIndex(node);
+  const v   = ((Math.imul(contCorr[idx], 256 - weight) + target) / 256) | 0;
+  contCorr[idx] = Math.max(Math.min(v, CORR_MAX), -CORR_MAX);
 
 }
 
@@ -4963,7 +4983,7 @@ function rootSearch (node, depth, turn, alpha, beta) {
   score        = ttGet(node, depth, alpha, beta);  // load hash move and hash eval
   node.inCheck = inCheck;
   const rawEv  = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
-  node.ev      = rawEv + corrGet(turn);            // see corrHist
+  node.ev      = rawEv + corrGet(node, turn);            // see corrHist
 
   cache(node);
   genMoves(node, turn);
@@ -5211,7 +5231,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   let E = 0;
 
   const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
-  const ev    = rawEv + corrGet(turn);  // see corrHist; the hash table keeps rawEv
+  const ev    = rawEv + corrGet(node, turn);  // see corrHist; the hash table keeps rawEv
 
   //{{{  improving
 
@@ -5255,9 +5275,11 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
   //{{{  NMP
 
-  //const isPawnEG = (wCount == wCounts[PAWN]+1 && bCount == bCounts[PAWN]+1) | 0;
+  // not with only king and pawns: passing is then often the best move there is (zugzwang)
 
-  if (doBeta !== 0 && depth > 2 && ev > beta) {
+  const pieces = turn === WHITE ? wCount - wCounts[PAWN] : bCount - bCounts[PAWN];  // king included
+
+  if (doBeta !== 0 && depth > 2 && ev > beta && pieces > 1) {
 
     // the first part is in 1/64 plies: more when improving and at depth. then more when well above beta
 
@@ -5302,7 +5324,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
   const doSEE  = (inCheck === 0 && depth <= SEE_PRUNE_DEPTH) | 0;
   const doHP   = (inCheck === 0 && depth <= HISTORY_PRUNE_DEPTH) | 0;
-  const doIIR  = (node.hashMove === 0 && depth > 3) | 0;
+  const doIIR  = (node.hashMove === 0 && depth > 3 && (pvNode !== 0 || cutNode !== 0)) | 0;
 
   let bestScore     = -INF;
   let move          = 0;
@@ -5544,7 +5566,7 @@ function search (node, depth, turn, alpha, beta, cutNode) {
           if (excluded === 0) {
             ttPut(TT_BETA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
             if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && bestScore > ev && bestScore < MINMATE)
-              corrUpdate(turn, depth, bestScore - ev);
+              corrUpdate(node, turn, depth, bestScore - ev);
           }
 
           return bestScore;
@@ -5592,13 +5614,13 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   if (bestScore > oAlpha) {
     ttPut(TT_EXACT, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && Math.abs(bestScore) < MINMATE)
-      corrUpdate(turn, depth, bestScore - ev);
+      corrUpdate(node, turn, depth, bestScore - ev);
     return bestScore;
   }
   else {
     ttPut(TT_ALPHA, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
     if (inCheck === 0 && bestScore < ev && bestScore > -MINMATE)
-      corrUpdate(turn, depth, bestScore - ev);
+      corrUpdate(node, turn, depth, bestScore - ev);
     return bestScore;
   }
 
@@ -5639,7 +5661,7 @@ function qSearch (node, depth, turn, alpha, beta) {
   //}}}
 
   const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
-  const ev    = rawEv + corrGet(turn);  // see corrHist; the hash table keeps rawEv
+  const ev    = rawEv + corrGet(node, turn);  // see corrHist; the hash table keeps rawEv
 
   if (ev >= beta)
     return ev;
@@ -5681,6 +5703,8 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     //}}}
     numLegalMoves++;
+
+    node.childNode.prevBase = contBase(move);
 
     score = -qSearch(node.childNode, depth-1, nextTurn, -beta, -alpha);
 
