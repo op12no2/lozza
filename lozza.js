@@ -8,11 +8,6 @@ const BUILD = "13.0";
 
 const BENCH_DEPTH = 12;
 
-const INT32_MAX =  2147483647;
-const INT32_MIN = -2147483648;
-
-const UINT32_MAX = 4294967295;
-
 const NET_QA      = 255;
 const NET_QB      = 64;
 const NET_QAB     = NET_QA * NET_QB;
@@ -21,54 +16,148 @@ const NET_I_SIZE  = 768;
 const NET_H1_SIZE = 1024;
 const NET_OB      = 8;  // output buckets by piece count: (pieces - 2) / 4
 
-const MATERIAL = new Int32Array([0,100,394,388,588,1207,10000]);
-
 const MAX_PLY         = 128;
 const MAX_MOVES       = 256;
 const INF             = 32000;
 const MATE            = 31000;
 const MINMATE         = 30000;
 const NODES_HARD_MULT = 20;     // go nodes n: soft limit n (between id iterations), hard limit n*20 (mid search)
-const TTSCORE_UNKNOWN = INF + 1;
-const EMPTY           = 0;
 
-const WHITE = 0x0;
-const BLACK = 0x8;
+const WHITE = 0;
+const BLACK = 1;
 
-const PIECE_MASK  = 0x7;
-const COLOR_MASK  = 0x8;
-const COLOUR_MASK = 0x8;
+const PAWN   = 0;
+const KNIGHT = 1;
+const BISHOP = 2;
+const ROOK   = 3;
+const QUEEN  = 4;
+const KING   = 5;
 
-const TT_EMPTY = 0;
 const TT_EXACT = 1;
 const TT_BETA  = 2;
 const TT_ALPHA = 3;
 const TT_PV    = 4;  // or'd into the type given to ttPut(): the position was searched as a PV node
 
-const BASE_HASH       = UINT32_MAX;
-const BASE_PROMOTES   = BASE_HASH       - 1000;
-const BASE_GOODTAKES  = BASE_PROMOTES   - 1000;
-const BASE_EVENTAKES  = BASE_GOODTAKES  - 1000;
-const BASE_EPTAKES    = BASE_EVENTAKES  - 1000;
-const BASE_MATEKILLER = BASE_EPTAKES    - 1000;
-const BASE_MYKILLERS  = BASE_MATEKILLER - 1000;
-const BASE_GPKILLERS  = BASE_MYKILLERS  - 1000;
-const BASE_CASTLING   = BASE_GPKILLERS  - 1000;
-const BASE_BADTAKES   = BASE_CASTLING   - 1000;
-const BASE_HISSLIDE   = 1000000;  // added to the signed history so that slide ranks are always positive
-const BASE_PRUNABLE   = BASE_BADTAKES;
+//
+// Everything about a position is POS_SIZE words of pos[], one block a ply. A
+// bitboard is two words, squares a1..h4 (0..31) then a5..h8 (32..63). A move
+// copies the boards to the next block and writes the rest.
+//
 
-const HISTORY_MAX          = 16384;  // history stays within +/- this, see historyStep()
-const HISTORY_BONUS_MAX    = 1731;
-const HISTORY_LMR_DIV      = 9783;   // a quiet's history changes its reduction by history / this
-const HISTORY_PRUNE_DEPTH  = 5;      // to this depth, a quiet move is left out when its history is below
-const HISTORY_PRUNE_MARGIN = 3036;   // minus this a ply
+const P_OCC    = 0;   // + 2*colour: that colour's pieces
+const P_PIECE  = 4;   // + 2*type: that type's pieces, both colours
+const P_TURN   = 16;
+const P_RIGHTS = 17;
+const P_EP     = 18;  // the square a pawn can take en passant on, 0 if none
+const P_FIFTY  = 19;  // plies since a pawn move or capture
+const P_KEY    = 20;  // the hash key, two words
+const P_COUNT  = 22;  // how many pieces are on the board
+const P_MOVE   = 23;  // the move that led here, 0 if none (the root, a null move)
+const P_UE     = 24;  // how the net's accumulators differ from the ply before (UE_*), UE_NONE once they are worked out
+const P_UF     = 25;  // up to four features for that, see netRefresh()
+const P_EV     = 29;  // the search's static eval
+const POS_SIZE = 32;
+const POS_BITS = 5;   // log2(POS_SIZE): a block's ply is base >>> POS_BITS
 
-const LMR_CUT = 111;  // late move reductions, in 1/100 plies: more at cut nodes
-const LMR_PV  = 47;   // ... less at nodes that are or were on a PV
-const LMR_IMP = 34;   // ... less when the eval is improving
+const UE_NONE    = 0;
+const UE_MOVE    = 1;  // add, remove
+const UE_CAPTURE = 2;  // add, remove, remove
+const UE_CASTLE  = 3;  // add, add, remove, remove
+const UE_COPY    = 4;  // a null move
+
+//
+// A move: from (6 bits), to (6), type moved (3), type promoted to (3, 0 if none),
+// flags (4), type taken (3, with M_CAPTURE; a pawn for en passant).
+//
+
+const M_TO      = 6;
+const M_TYPE    = 12;
+const M_PROMO   = 15;
+const M_CAPTURE = 1 << 18;
+const M_EP      = 1 << 19;
+const M_CASTLE  = 1 << 20;
+const M_DOUBLE  = 1 << 21;
+const M_VICTIM  = 22;
+
+const M_NOISY = M_CAPTURE | (7 << M_PROMO);  // a move with any of these bits is noisy
+
+//
+// Kinds of move. Noisy is captures and promotions, quiet is the rest.
+//
+
+const NOISY = 1;
+const QUIET = 2;
+
+//
+// What genPrep() works out for a ply, G_SIZE words of ginfo[].
+//
+
+const G_DANGER = 0;  // two words: the squares they attack, with our king lifted off the board
+const G_TARGET = 2;  // two words: where a piece other than the king may go (everywhere, or to take or block a checker)
+const G_PINNED = 4;  // two words: our pieces that are pinned to our king
+const G_KING   = 6;  // our king's square
+const G_CHECKS = 7;  // how many of their pieces give check
+const G_SIZE   = 8;
+
+//
+// Hash key numbers, two words each in ZOB[]: a piece on a square at
+// ((colour * 6 + type) << 7) + (sq << 1), then rights, en passant square and turn.
+//
+
+const Z_RIGHTS = 12 * 64 * 2;
+const Z_EP     = Z_RIGHTS + 16 * 2;
+const Z_TURN   = Z_EP + 64 * 2;
+const Z_SIZE   = Z_TURN + 2;
+
+const NOT_A = ~0x01010101;  // a word without its file a squares
+const NOT_H = 0x7F7F7F7F;
+
+const SLIDE_SIZE = 2 * (5248 + 102400);  // bishop and rook attack sets, two words each
+
+const ASP_DELTA = 11;  // the first aspiration window is the last score +/- this, see go()
+
+const RFP_DEPTH  = 8;   // reverse futility pruning to this depth: the node fails high when the eval is
+const RFP_MARGIN = 59;  // this a ply above beta
+const RFP_IMP    = 48;  // (beta less this when the eval is improving)
+
+const NMP_BASE     = 182;  // null move reduction in 1/64 plies
+const NMP_IMP      = 44;   // ... more when the eval is improving
+const NMP_DEPTH    = 15;   // ... more for each ply of depth
+const NMP_EVAL_DIV = 166;  // and a ply more for each of these the eval is above beta, 3 at most
+
+const FP_DEPTH  = 6;    // futility pruning to this depth: late quiet moves are left out when the eval is
+const FP_MARGIN = 121;  // this a ply below alpha
+
+const LMP_DEPTH = 2;  // late move pruning to this depth
+const LMP_MUL   = 3;  // ... after depth times this ranked quiet moves
+
+const LMR_BASE  = 100;  // late move reductions, in 1/100 plies, see initSearch()
+const LMR_DEPTH = 12;   // ... more for each ply of depth
+const LMR_MOVES = 6;    // ... and for each move already searched
+
+const QS_DELTA = 190;  // quiescence leaves out a capture when the eval, what it takes and this do not reach alpha
+
+const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyStep()
+const HISTORY_BONUS_MUL = 28;     // the bonus for a move that cuts is this times depth squared
+const HISTORY_BONUS_MAX = 1731;   // ... up to this
+const HISTORY_LMR_DIV   = 9783;   // a quiet's history changes its reduction by history / this
+
+const HISTORY_PRUNE_DEPTH  = 5;     // to this depth, a quiet move is left out when its history is below
+const HISTORY_PRUNE_MARGIN = 3036;  // minus this a ply
+
+const CONT_SIZE = 768;        // 12 pieces x 64 squares: a piece arriving on a square
+const CONT_NONE = CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
+
+const CORR_SIZE  = 16384;            // entries in each correction table, a power of 2
+const CORR_MASK  = CORR_SIZE - 1;
+const CORR_GRAIN = 256;              // a correction of 1 is stored as this
+const CORR_MAX   = 32 * CORR_GRAIN;  // limit of a table entry
+const CORR_DIV   = 241;              // the correction is the sum of the entries / this
+
+const CORR_WEIGHT = 16;  // the most weight of one correction history update, in 1/256
 
 const SE_DEPTH  = 4;   // singular extensions from this depth
+const SE_MARGIN = 8;   // the singular window is lowered by this a ply, in 1/16
 const SE_DOUBLE = 16;  // extend two plies when the other moves are this far below the lowered window
 
 const PROBCUT_DEPTH  = 3;    // ProbCut from this depth
@@ -78,6 +167,10 @@ const SEE_PRUNE_DEPTH  = 8;   // up to this depth the search leaves out moves th
 const SEE_QUIET_MARGIN = 64;  // a quiet move may lose this much for each ply of depth
 const SEE_NOISY_MARGIN = 17;  // a capture this much times depth squared
 
+const LMR_CUT = 111;  // late move reductions, in 1/100 plies: more at cut nodes
+const LMR_PV  = 47;   // ... less at nodes that are or were on a PV
+const LMR_IMP = 34;   // ... less when the eval is improving
+
 const TM_SOFT        = 0.6;   // soft limit as a part of the move's time budget, see go()
 const TM_MAX         = 2.5;   // the most a move may use, in budgets
 const TM_STABLE_BASE = 1.5;   // soft limit scale when the best move has just changed
@@ -85,292 +178,23 @@ const TM_STABLE_STEP = 0.15;  // less for each iteration it has stayed the same,
 const TM_SHARE_BASE  = 1.45;  // soft limit scale is also (this - the best move's share of the nodes)
 const TM_SHARE_MULT  = 1.6;   // times this
 
-const CORR_SIZE  = 16384;            // entries in each correction table, a power of 2
-const CORR_MASK  = CORR_SIZE - 1;
-const CORR_GRAIN = 256;              // a correction of 1 is stored as this
-const CORR_MAX   = 32 * CORR_GRAIN;  // limit of a table entry
-const CORR_DIV   = 241;              // the correction is the sum of the three entries / this (tuned, a little more than 1 each)
-
-const CONT_SIZE = 768;                    // 12 pieces x 64 squares, see HMAP
-const CONT_NONE = CONT_SIZE * CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
-
-const MOVE_TO_BITS     = 0;
-const MOVE_FR_BITS     = 8;
-const MOVE_TOOBJ_BITS  = 16;
-const MOVE_FROBJ_BITS  = 20;
-const MOVE_PROMAS_BITS = 29;
-
-const MOVE_TO_MASK      = 0x000000FF;
-const MOVE_FR_MASK      = 0x0000FF00;
-const MOVE_TOOBJ_MASK   = 0x000F0000;
-const MOVE_FROBJ_MASK   = 0x00F00000;
-const MOVE_LEGAL_MASK   = 0x01000000;
-const MOVE_EPTAKE_MASK  = 0x02000000;
-const MOVE_EPMAKE_MASK  = 0x04000000;
-const MOVE_CASTLE_MASK  = 0x08000000;
-const MOVE_PROMOTE_MASK = 0x10000000;
-const MOVE_PROMAS_MASK  = 0x60000000;  // NBRQ
-
-const MOVE_CLEAN_MASK   = (~MOVE_LEGAL_MASK & 0xFFFFFFFF) | 0;
-const MOVE_SPECIAL_MASK = MOVE_CASTLE_MASK | MOVE_PROMOTE_MASK | MOVE_EPTAKE_MASK | MOVE_EPMAKE_MASK; // need extra work in make move
-const MOVE_NOISY_MASK   = MOVE_TOOBJ_MASK | MOVE_EPTAKE_MASK;
-
-const PAWN   = 1;
-const KNIGHT = 2;
-const BISHOP = 3;
-const ROOK   = 4;
-const QUEEN  = 5;
-const KING   = 6;
-const EDGE   = 7;
-const NO_Z   = 8;
-
-const W_PAWN   = PAWN;
-const W_KNIGHT = KNIGHT;
-const W_BISHOP = BISHOP;
-const W_ROOK   = ROOK;
-const W_QUEEN  = QUEEN;
-const W_KING   = KING;
-
-const B_PAWN   = PAWN   | BLACK;
-const B_KNIGHT = KNIGHT | BLACK;
-const B_BISHOP = BISHOP | BLACK;
-const B_ROOK   = ROOK   | BLACK;
-const B_QUEEN  = QUEEN  | BLACK;
-const B_KING   = KING   | BLACK;
-
-//
-//                                E === EMPTY, X = OFF BOARD, - === CANNOT HAPPEN
-//
-//                                0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15
-//                                E  W  W  W  W  W  W  X  -  B  B  B  B  B  B  -
-//                                E  P  N  B  R  Q  K  X  -  P  N  B  R  Q  K  -
-//
-
-const IS_O      = new Uint8Array([0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0]);
-const IS_E      = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_OE     = new Uint8Array([1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0]);
-
-const IS_P      = new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-const IS_N      = new Uint8Array([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
-const IS_NBRQKE = new Uint8Array([1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0]);
-const IS_RQKE   = new Uint8Array([1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0]);
-const IS_QKE    = new Uint8Array([1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0]);
-const IS_K      = new Uint8Array([0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
-const IS_KN     = new Uint8Array([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0]);
-
-const IS_W      = new Uint8Array([0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WNK    = new Uint8Array([0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WE     = new Uint8Array([1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WP     = new Uint8Array([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WN     = new Uint8Array([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WNBRQ  = new Uint8Array([0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WB     = new Uint8Array([0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WBQ    = new Uint8Array([0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WRQ    = new Uint8Array([0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-const IS_WQ     = new Uint8Array([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-
-const IS_B      = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0]);
-const IS_BNK    = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0]);
-const IS_BE     = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0]);
-const IS_BP     = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-const IS_BN     = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
-const IS_BNBRQ  = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0]);
-const IS_BB     = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
-const IS_BBQ    = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
-const IS_BRQ    = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0]);
-const IS_BQ     = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]);
-
-const W_PROMOTE_SQ = new Uint8Array([0,26, 27, 28, 29, 30, 31, 32, 33]);
-const B_PROMOTE_SQ = new Uint8Array([0,110,111,112,113,114,115,116,117]);
-
-const A1 = 110, B1 = 111, C1 = 112, D1 = 113, E1 = 114, F1 = 115, G1 = 116, H1 = 117;
-const A8 = 26,  B8 = 27,  C8 = 28,  D8 = 29,  E8 = 30,  F8 = 31,  G8 = 32,  H8 = 33;
-
-const SQA1 = 110, SQB1 = 111, SQC1 = 112, SQD1 = 113, SQE1 = 114, SQF1 = 115, SQG1 = 116, SQH1 = 117;
-const SQA2 = 98,  SQB2 = 99,  SQC2 = 100, SQD2 = 101, SQE2 = 102, SQF2 = 103, SQG2 = 104, SQH2 = 105;
-const SQA3 = 86,  SQB3 = 87,  SQC3 = 88,  SQD3 = 89,  SQE3 = 90,  SQF3 = 91,  SQG3 = 92,  SQH3 = 93;
-const SQA4 = 74,  SQB4 = 75,  SQC4 = 76,  SQD4 = 77,  SQE4 = 78,  SQF4 = 79,  SQG4 = 80,  SQH4 = 81;
-const SQA5 = 62,  SQB5 = 63,  SQC5 = 64,  SQD5 = 65,  SQE5 = 66,  SQF5 = 67,  SQG5 = 68,  SQH5 = 69;
-const SQA6 = 50,  SQB6 = 51,  SQC6 = 52,  SQD6 = 53,  SQE6 = 54,  SQF6 = 55,  SQG6 = 56,  SQH6 = 57;
-const SQA7 = 38,  SQB7 = 39,  SQC7 = 40,  SQD7 = 41,  SQE7 = 42,  SQF7 = 43,  SQG7 = 44,  SQH7 = 45;
-const SQA8 = 26,  SQB8 = 27,  SQC8 = 28,  SQD8 = 29,  SQE8 = 30,  SQF8 = 31,  SQG8 = 32,  SQH8 = 33;
-
-const QPRO = (QUEEN-2)  << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
-const RPRO = (ROOK-2)   << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
-const BPRO = (BISHOP-2) << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
-const NPRO = (KNIGHT-2) << MOVE_PROMAS_BITS | MOVE_PROMOTE_MASK;
-
-const WHITE_RIGHTS_KING  = 0x00000001;
-const WHITE_RIGHTS_QUEEN = 0x00000002;
-const BLACK_RIGHTS_KING  = 0x00000004;
-const BLACK_RIGHTS_QUEEN = 0x00000008;
-const WHITE_RIGHTS       = WHITE_RIGHTS_QUEEN | WHITE_RIGHTS_KING;
-const BLACK_RIGHTS       = BLACK_RIGHTS_QUEEN | BLACK_RIGHTS_KING;
-
-// Castling. The four rights are numbered 0 to 3 in the order of the bits above: white king
-// side, white queen side, black king side, black queen side. The king and rook always end
-// up on the squares below, but in FRC (Chess960) they can start on other files than e, a
-// and h, so position() records where they start: see castleKingFr etc. in the board fold.
-// A castling move is the king's move to its final square with MOVE_CASTLE_MASK set.
-
-const CASTLE_KING_TO = new Uint8Array([116, 112, 32, 28]);  // G1 C1 G8 C8
-const CASTLE_ROOK_TO = new Uint8Array([115, 113, 31, 29]);  // F1 D1 F8 D8
-
-const RANK_VECTOR = new Uint8Array([0,1,2,2,4,5,6]);  // for move sorting
-
-const B88 = new Uint8Array([
-  26, 27, 28, 29, 30, 31, 32, 33,
-  38, 39, 40, 41, 42, 43, 44, 45,
-  50, 51, 52, 53, 54, 55, 56, 57,
-  62, 63, 64, 65, 66, 67, 68, 69,
-  74, 75, 76, 77, 78, 79, 80, 81,
-  86, 87, 88, 89, 90, 91, 92, 93,
-  98, 99, 100,101,102,103,104,105,
-  110,111,112,113,114,115,116,117
-]);
-
 const COORDS = [
-  '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??',
-  '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??',
-  '??', '??', 'a8', 'b8', 'c8', 'd8', 'e8', 'f8', 'g8', 'h8', '??', '??',
-  '??', '??', 'a7', 'b7', 'c7', 'd7', 'e7', 'f7', 'g7', 'h7', '??', '??',
-  '??', '??', 'a6', 'b6', 'c6', 'd6', 'e6', 'f6', 'g6', 'h6', '??', '??',
-  '??', '??', 'a5', 'b5', 'c5', 'd5', 'e5', 'f5', 'g5', 'h5', '??', '??',
-  '??', '??', 'a4', 'b4', 'c4', 'd4', 'e4', 'f4', 'g4', 'h4', '??', '??',
-  '??', '??', 'a3', 'b3', 'c3', 'd3', 'e3', 'f3', 'g3', 'h3', '??', '??',
-  '??', '??', 'a2', 'b2', 'c2', 'd2', 'e2', 'f2', 'g2', 'h2', '??', '??',
-  '??', '??', 'a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1', '??', '??',
-  '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??',
-  '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??', '??'
+  'a1', 'b1', 'c1', 'd1', 'e1', 'f1', 'g1', 'h1',
+  'a2', 'b2', 'c2', 'd2', 'e2', 'f2', 'g2', 'h2',
+  'a3', 'b3', 'c3', 'd3', 'e3', 'f3', 'g3', 'h3',
+  'a4', 'b4', 'c4', 'd4', 'e4', 'f4', 'g4', 'h4',
+  'a5', 'b5', 'c5', 'd5', 'e5', 'f5', 'g5', 'h5',
+  'a6', 'b6', 'c6', 'd6', 'e6', 'f6', 'g6', 'h6',
+  'a7', 'b7', 'c7', 'd7', 'e7', 'f7', 'g7', 'h7',
+  'a8', 'b8', 'c8', 'd8', 'e8', 'f8', 'g8', 'h8',
 ];
 
-const NAMES    = ['-','P','N','B','R','Q','K','-'];
-const PROMOTES = ['n','b','r','q'];                  // 0-3 encoded in move
+const PROMOTES = ['', 'n', 'b', 'r', 'q', ''];  // by type promoted to
 
-const RANK = new Uint8Array([
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 8, 8, 8, 8, 8, 8, 8, 8, 0, 0,
-  0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0,
-  0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0,
-  0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0,
-  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0,
-  0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0,
-  0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0,
-  0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-]);
-
-const FILE = new Uint8Array([
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-
-const NULL144 = new Uint8Array(144);
-
-const MAP = Object.seal({
-  'p': B_PAWN,
-  'n': B_KNIGHT,
-  'b': B_BISHOP,
-  'r': B_ROOK,
-  'q': B_QUEEN,
-  'k': B_KING,
-  'P': W_PAWN,
-  'N': W_KNIGHT,
-  'B': W_BISHOP,
-  'R': W_ROOK,
-  'Q': W_QUEEN,
-  'K': W_KING
-});
-
-const UMAP = Object.seal({
-  9:  'p',
-  10: 'n',
-  11: 'b',
-  12: 'r',
-  13: 'q',
-  14: 'k',
-  1:  'P',
-  2:  'N',
-  3:  'B',
-  4:  'R',
-  5:  'Q',
-  6:  'K'
-});
-
-const RANK2W = new Uint8Array([
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 7, 14, 21, 28, 28, 21, 14, 7, 0, 0,
-  0, 0, 6, 12, 18, 24, 24, 18, 12, 6, 0, 0,
-  0, 0, 5, 10, 15, 20, 20, 15, 10, 5, 0, 0,
-  0, 0, 4, 8,  12, 16, 16, 12, 8,  4, 0, 0,
-  0, 0, 3, 6,  9,  12, 12, 9,  6,  3, 0, 0,
-  0, 0, 2, 4,  6,  8,  8,  6,  4,  2, 0, 0,
-  0, 0, 1, 2,  3,  4,  4,  3,  2,  1, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0
-]);
-
-const RANK2B = new Uint8Array([
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 1, 2,  3,  4,  4,  3,  2,  1, 0, 0,
-  0, 0, 2, 4,  6,  8,  8,  6,  4,  2, 0, 0,
-  0, 0, 3, 6,  9,  12, 12, 9,  6,  3, 0, 0,
-  0, 0, 4, 8,  12, 16, 16, 12, 8,  4, 0, 0,
-  0, 0, 5, 10, 15, 20, 20, 15, 10, 5, 0, 0,
-  0, 0, 6, 12, 18, 24, 24, 18, 12, 6, 0, 0,
-  0, 0, 7, 14, 21, 28, 28, 21, 14, 7, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0
-]);
-
-const CENTRE = new Uint8Array([
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 1, 2,  3,  4,  4,  3,  2,  1, 0, 0,
-  0, 0, 2, 4,  6,  8,  8,  6,  4,  2, 0, 0,
-  0, 0, 3, 6,  9,  12, 12, 9,  6,  3, 0, 0,
-  0, 0, 4, 8,  12, 16, 16, 12, 8,  4, 0, 0,
-  0, 0, 4, 8,  12, 16, 16, 12, 8,  4, 0, 0,
-  0, 0, 3, 6,  9,  12, 12, 9,  6,  3, 0, 0,
-  0, 0, 2, 4,  6,  8,  8,  6,  4,  2, 0, 0,
-  0, 0, 1, 2,  3,  4,  4,  3,  2,  1, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0,
-  0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0
-]);
-
-const SLIDE_SCORES = [
-  NULL144,
-  RANK2W, CENTRE, CENTRE, CENTRE, CENTRE, CENTRE,
-  NULL144,
-  NULL144,
-  RANK2B, CENTRE, CENTRE, CENTRE, CENTRE, CENTRE
-];
+const PIECE_CHARS = ['P', 'N', 'B', 'R', 'Q', 'K', 'p', 'n', 'b', 'r', 'q', 'k'];  // by colour * 6 + type
 
 //}}}
 //{{{  utils
-
-function seal (o) {
-  Object.seal(o);
-}
-
-function myround(x) {
-  return Math.sign(x) * Math.round(Math.abs(x));
-}
 
 function now() {
   return Math.floor(performance.now());  // not | 0: that goes negative after 24.8 days
@@ -379,73 +203,39 @@ function now() {
 //}}}
 //{{{  prng
 //
-// https://en.wikipedia.org/wiki/Mersenne_Twister
+// Random numbers for the hash keys: a counter put through a mixing function
+// (the 32-bit form of splitmix). Seeded the same way every time, so the keys
+// and the bench are the same from run to run.
 //
 
-let twisterList  = new Uint32Array(624);
-let twisterIndex = 0;
+let prngState = 0;
 
-//{{{  twisterInit
+//{{{  prngRand
 
-function twisterInit(seed) {
+function prngRand () {
 
-  const mt = twisterList;
+  prngState = (prngState + 0x9E3779B9) | 0;
 
-  mt[0] = seed >>> 0;
+  let z = prngState;
 
-  for (let i = 1; i < 624; i++) {
-    mt[i] = (Math.imul(0x6C078965, mt[i - 1] ^ (mt[i - 1] >>> 30)) + i) >>> 0;
-  }
+  z = Math.imul(z ^ (z >>> 16), 0x21F0AAAD);
+  z = Math.imul(z ^ (z >>> 15), 0x735A2D97);
+
+  return z ^ (z >>> 15);
+
 }
 
 //}}}
-//{{{  twisterFill
-
-function twisterFill() {
-
-  const mt = twisterList;
-
-  for (let i = 0; i < 624; i++) {
-    let y = (mt[i] & 0x80000000) + (mt[(i + 1) % 624] & 0x7FFFFFFF);
-    mt[i] = mt[(i + 397) % 624] ^ (y >>> 1);
-    if (y % 2 !== 0) {
-      mt[i] ^= 0x9908B0DF;
-    }
-  }
-}
-
-//}}}
-//{{{  twisterRand
-
-function twisterRand() {
-
-  const mt = twisterList;
-
-  if (twisterIndex === 0)
-    twisterFill();
-
-  let y = mt[twisterIndex];
-  y ^= y >>> 11;
-  y ^= (y << 7)  & 0x9D2C5680;
-  y ^= (y << 15) & 0xEFC60000;
-  y ^= y >>> 18;
-
-  twisterIndex = (twisterIndex + 1) % 624;
-
-  return y >>> 0;
-}
-
-//}}}
-
 //{{{  initPrng
 
 function initPrng () {
 
-  twisterInit(0x9E3779B9);
+  prngState = 0;
 
 }
 
 //}}}
+
 //}}}
 //{{{  net
 
@@ -453,11 +243,9 @@ function initPrng () {
 
 const NET_WEIGHTS_FILE = '/home/xyzzy/lozza/nets/ob8_w1024/lozza-80/quantised.bin';
 
-const IMAP = new Uint32Array(15 * 256);  // piece+colour -> offset into the flat weights, see initNet()
-
 // The accumulator updates and the output layer run in WebAssembly SIMD (net.c).
 // The weights and accumulators live in the wasm memory; the arrays below are i16 views
-// of it, so the rest of the JS indexes them exactly as before.
+// of it.
 
 const netWasm = (function () {
   const b64   = getNetWasm();  // at the end of the file, beside getWeights()
@@ -465,34 +253,29 @@ const netWasm = (function () {
   return new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
 })();
 
+const NET_ACC_SIZE  = 2 * NET_H1_SIZE;  // a ply's accumulators: white's view then black's
 const NET_W_BYTES   = NET_I_SIZE * NET_H1_SIZE * 2;
 const NET_ACC_BYTES = MAX_PLY * 2 * NET_H1_SIZE * 2;
 const NET_O_BYTES   = NET_H1_SIZE * 2 * NET_OB * 2;
 const NET_HEAP      = netWasm.memory.grow(Math.ceil((2 * NET_W_BYTES + NET_ACC_BYTES + NET_O_BYTES) / 65536)) * 65536;
 
-const net_h1_w_flat = new Int16Array(netWasm.memory.buffer, NET_HEAP,               NET_I_SIZE * NET_H1_SIZE);  // us
-const net_h2_w_flat = new Int16Array(netWasm.memory.buffer, NET_HEAP + NET_W_BYTES, NET_I_SIZE * NET_H1_SIZE);  // them
+const net_h1_w_flat = new Int16Array(netWasm.memory.buffer, NET_HEAP,               NET_I_SIZE * NET_H1_SIZE);  // white's view
+const net_h2_w_flat = new Int16Array(netWasm.memory.buffer, NET_HEAP + NET_W_BYTES, NET_I_SIZE * NET_H1_SIZE);  // black's view
 const net_h1_b      = new Int32Array(NET_H1_SIZE);
 const net_o_w       = new Int16Array(netWasm.memory.buffer, NET_HEAP + 2 * NET_W_BYTES + NET_ACC_BYTES, NET_H1_SIZE * 2 * NET_OB);  // bucket b at b*2*H1
 const net_o_b       = new Int32Array(NET_OB);
 
-// Each node owns the accumulators for its position. They all live in net_acc, one flat
-// array so that v8 sees a constant base: node.acc1 is the offset of the us accumulator
-// and node.acc2 the them accumulator (see initNodes()). makeMoveA() records what changed
-// in the child node (ueType, ueArgs*) and marks it dirty. Nothing is computed until
-// netEval() needs it; netRefresh() then walks up to the nearest clean ancestor and
-// applies the recorded updates downwards, child = parent + delta.
+// Each ply owns the accumulators for its position, NET_ACC_SIZE words of net_acc at
+// ply * NET_ACC_SIZE. makeMove() records in the new block what changed (P_UE, P_UF).
+// Nothing is computed until netEval() needs it; netRefresh() then walks up to the
+// nearest ply that is up to date and applies the recorded changes downwards.
+//
+// A feature is a piece on a square, ((colour * 6 + type) << 6) + sq, and is kept
+// multiplied by NET_H1_SIZE: where its weights start.
 
 const net_acc = new Int16Array(netWasm.memory.buffer, NET_HEAP + 2 * NET_W_BYTES, MAX_PLY * 2 * NET_H1_SIZE);
 
 netWasm.init(net_h1_w_flat.byteOffset, net_h2_w_flat.byteOffset, net_acc.byteOffset, net_o_w.byteOffset, NET_H1_SIZE);
-
-const UE_MOVE      = 1;
-const UE_CAPTURE   = 2;
-const UE_PROMOTE   = 3;
-const UE_EPCAPTURE = 4;
-const UE_CASTLE    = 5;
-const UE_COPY      = 6;  // null move
 
 //}}}
 
@@ -619,185 +402,127 @@ function flipIndex (index) {
 //}}}
 //{{{  bullet2lozza
 //
-// bullet index 0 is a1. Lozza index 0 is a8.
-// The piece order is the same.
-// Apply this when loading the weights from the bullet .bin file.
-//
-// Slow. Only use during init.
+// The features are in bullet's order already (a1 is square 0, white's pieces
+// first), so there is nothing to do. Kept because netLoad() here and in the C
+// host call it.
 //
 
 function bullet2lozza (index) {
 
-  const piece        = (index / 64) | 0;
-  const bulletSquare = index % 64;
-  const lozzaSquare  = bulletSquare ^ 56;          // map a1 to a8 etc
-  const lozzaIndex   = piece * 64 + lozzaSquare;
-
-  return lozzaIndex;
+  return index;
 
 }
 
 //}}}
 
 //{{{  netEval
+//
+// The net's eval of the position at base, for the side to move.
+//
 
-function netEval(node, turn) {
+function netEval (base) {
 
-  if (node.accDirty !== 0)
-    netRefresh(node);
+  if (pos[base + P_UE] !== UE_NONE)
+    netRefresh(base);
 
-  if (turn === WHITE)
-    return netEval2(node.acc1, node.acc2);
+  const a = (base >>> POS_BITS) * NET_ACC_SIZE;
+  const b = (NET_OB === 1) ? 0 : ((pos[base + P_COUNT] - 2) >> 2);
+
+  let e = 0;
+
+  if (pos[base + P_TURN] === WHITE)
+    e = netWasm.eval(a, a + NET_H1_SIZE, Math.imul(b, NET_H1_SIZE << 1)) | 0;
   else
-    return netEval2(node.acc2, node.acc1);
+    e = netWasm.eval(a + NET_H1_SIZE, a, Math.imul(b, NET_H1_SIZE << 1)) | 0;
 
-}
+  e = (e / NET_QA) | 0;
+  e = (e + (net_o_b[b] | 0)) | 0;
+  e = Math.imul(e, NET_SCALE | 0) | 0;
+  e = (e / NET_QAB) | 0;
 
-function netEval2(o1, o2) {
-
-  const b = (NET_OB === 1) ? 0 : ((wCount + bCount - 2) >> 2);
-
-  let e2 = netWasm.eval(o1, o2, Math.imul(b, NET_H1_SIZE << 1)) | 0;
-
-  e2 = (e2 / NET_QA) | 0;
-  e2 = (e2 + (net_o_b[b] | 0)) | 0;
-  e2 = Math.imul(e2, NET_SCALE | 0) | 0;
-  e2 = (e2 / NET_QAB) | 0;
-
-  return e2 | 0;
+  return e | 0;
 
 }
 
 //}}}
-
 //{{{  netRefresh
 //
-// Bring node's accumulators up to date. The parent must be clean first; the
-// root is always clean after position(), so the walk up always terminates.
+// Bring the accumulators of the position at base up to date. The ply before
+// must be up to date first; the root always is after position(), so the walk
+// up always ends.
 //
 
-function netRefresh (node) {
+function netRefresh (base) {
 
-  const parent = node.parentNode;
+  if (pos[base - POS_SIZE + P_UE] !== UE_NONE)
+    netRefresh(base - POS_SIZE);
 
-  if (parent.accDirty !== 0)
-    netRefresh(parent);
+  const a = (base >>> POS_BITS) * NET_ACC_SIZE;
+  const p = a - NET_ACC_SIZE;
+  const f = base + P_UF;
 
-  switch (node.ueType) {
+  switch (pos[base + P_UE]) {
+
     case UE_MOVE: {
-      netMove(parent, node);
+      netWasm.addsub(a, p, pos[f], pos[f+1]);
       break;
     }
+
     case UE_CAPTURE: {
-      netCapture(parent, node);
+      netWasm.addsubsub(a, p, pos[f], pos[f+1], pos[f+2]);
       break;
     }
-    case UE_PROMOTE: {
-      netPromote(parent, node);
-      break;
-    }
-    case UE_EPCAPTURE: {
-      netEpCapture(parent, node);
-      break;
-    }
+
     case UE_CASTLE: {
-      netCastle(parent, node);
+      netWasm.addaddsubsub(a, p, pos[f], pos[f+1], pos[f+2], pos[f+3]);
       break;
     }
+
     case UE_COPY: {
-      netCopy(parent, node);
+      net_acc.set(net_acc.subarray(p, p + NET_ACC_SIZE), a);
       break;
     }
+
   }
 
-  node.accDirty = 0;
+  pos[base + P_UE] = UE_NONE;
 
 }
 
 //}}}
-//{{{  netCopy
+//{{{  netFresh
+//
+// Work out the accumulators of the position at base from nothing.
+//
 
-function netCopy (parent, node) {
+function netFresh (base) {
 
-  const N = NET_H1_SIZE | 0;
+  const a  = net_acc;
+  const o1 = (base >>> POS_BITS) * NET_ACC_SIZE;
+  const o2 = o1 + NET_H1_SIZE;
 
-  net_acc.set(net_acc.subarray(parent.acc1, parent.acc1 + N + N), node.acc1);
+  a.set(net_h1_b, o1);
+  a.set(net_h1_b, o2);
 
-}
+  for (let sq = 0; sq < 64; sq++) {
 
-//}}}
-//{{{  netMove
+    const w = sq >>> 5;
+    const b = 1 << (sq & 31);
 
-function netMove (parent, node) {
+    if (((pos[base + P_OCC + w] | pos[base + P_OCC + 2 + w]) & b) === 0)
+      continue;
 
-  const frObj = node.ueArgs0 << 8;
-  const from  = node.ueArgs1 | 0;
-  const to    = node.ueArgs2 | 0;
+    const colour = ((pos[base + P_OCC + w] & b) !== 0) ? WHITE : BLACK;
+    const off    = (((colour * 6 + pieceType(base, sq)) << 6) + sq) * NET_H1_SIZE;
 
-  netWasm.addsub(node.acc1, parent.acc1, IMAP[frObj + to], IMAP[frObj + from]);
+    for (let h = 0; h < NET_H1_SIZE; h++) {
+      a[o1 + h] += net_h1_w_flat[off + h];
+      a[o2 + h] += net_h2_w_flat[off + h];
+    }
 
-}
+  }
 
-//}}}
-//{{{  netCapture
-
-function netCapture (parent, node) {
-
-  const frObj = node.ueArgs0 << 8;
-  const fr    = node.ueArgs1 | 0;
-  const toObj = node.ueArgs2 << 8;
-  const to    = node.ueArgs3 | 0;
-
-  netWasm.addsubsub(node.acc1, parent.acc1, IMAP[frObj + to], IMAP[toObj + to], IMAP[frObj + fr]);
-
-}
-
-//}}}
-//{{{  netPromote
-
-function netPromote (parent, node) {
-
-  const pawnObj    = node.ueArgs0 << 8;
-  const pawnFr     = node.ueArgs1 | 0;
-  const pawnTo     = node.ueArgs2 | 0;
-  const captureObj = node.ueArgs3 << 8;
-  const promoteObj = node.ueArgs4 << 8;
-
-  if (captureObj !== 0)
-    netWasm.addsubsub(node.acc1, parent.acc1, IMAP[promoteObj + pawnTo], IMAP[pawnObj + pawnFr], IMAP[captureObj + pawnTo]);
-  else
-    netWasm.addsub(node.acc1, parent.acc1, IMAP[promoteObj + pawnTo], IMAP[pawnObj + pawnFr]);
-
-}
-
-//}}}
-//{{{  netEpCapture
-
-function netEpCapture (parent, node) {
-
-  const pawnObj        = node.ueArgs0 << 8;
-  const pawnFr         = node.ueArgs1 | 0;
-  const pawnTo         = node.ueArgs2 | 0;
-  const pawnCaptureObj = node.ueArgs3 << 8;
-  const ep             = node.ueArgs4 | 0;
-
-  netWasm.addsubsub(node.acc1, parent.acc1, IMAP[pawnObj + pawnTo], IMAP[pawnObj + pawnFr], IMAP[pawnCaptureObj + ep]);
-
-}
-
-//}}}
-//{{{  netCastle
-
-function netCastle (parent, node) {
-
-  const kingObj = node.ueArgs0 << 8;
-  const kingFr  = node.ueArgs1 | 0;
-  const kingTo  = node.ueArgs2 | 0;
-  const rookObj = node.ueArgs3 << 8;
-  const rookFr  = node.ueArgs4 | 0;
-  const rookTo  = node.ueArgs5 | 0;
-
-  netWasm.addaddsubsub(node.acc1, parent.acc1, IMAP[kingObj + kingTo], IMAP[rookObj + rookTo], IMAP[kingObj + kingFr], IMAP[rookObj + rookFr]);
+  pos[base + P_UE] = UE_NONE;
 
 }
 
@@ -806,29 +531,6 @@ function netCastle (parent, node) {
 //{{{  initNet
 
 function initNet () {
-
-  // IMAP is used to map a piece+colour to an offset in the flat weights array.
-  // Used when updating the accumulators.
-
-  for (let i = 0; i < 64; i++) {
-
-    const j = B88[i];
-
-    IMAP[(W_PAWN << 8) + j]    =   (0 + (PAWN-1)   * 64 + i) * NET_H1_SIZE;
-    IMAP[(W_KNIGHT << 8) + j]  =   (0 + (KNIGHT-1) * 64 + i) * NET_H1_SIZE;
-    IMAP[(W_BISHOP << 8) + j]  =   (0 + (BISHOP-1) * 64 + i) * NET_H1_SIZE;
-    IMAP[(W_ROOK << 8) + j]    =   (0 + (ROOK-1)   * 64 + i) * NET_H1_SIZE;
-    IMAP[(W_QUEEN << 8) + j]   =   (0 + (QUEEN-1)  * 64 + i) * NET_H1_SIZE;
-    IMAP[(W_KING << 8) + j]    =   (0 + (KING-1)   * 64 + i) * NET_H1_SIZE;
-
-    IMAP[(B_PAWN << 8) + j]    = (384 + (PAWN-1)   * 64 + i) * NET_H1_SIZE;
-    IMAP[(B_KNIGHT << 8) + j]  = (384 + (KNIGHT-1) * 64 + i) * NET_H1_SIZE;
-    IMAP[(B_BISHOP << 8) + j]  = (384 + (BISHOP-1) * 64 + i) * NET_H1_SIZE;
-    IMAP[(B_ROOK << 8) + j]    = (384 + (ROOK-1)   * 64 + i) * NET_H1_SIZE;
-    IMAP[(B_QUEEN << 8) + j]   = (384 + (QUEEN-1)  * 64 + i) * NET_H1_SIZE;
-    IMAP[(B_KING << 8) + j]    = (384 + (KING-1)   * 64 + i) * NET_H1_SIZE;
-
-  }
 
   netLoad();
 
@@ -839,473 +541,703 @@ function initNet () {
 //}}}
 //{{{  board
 
-//{{{  data
+const pos   = new Int32Array(MAX_PLY * POS_SIZE);
+const moves = new Int32Array(MAX_PLY * MAX_MOVES);
+const ginfo = new Int32Array(MAX_PLY * G_SIZE);
+const ZOB   = new Int32Array(Z_SIZE);
 
-const bdB = new Uint8Array(144);    // pieces
-const bdZ = new Uint8Array(144);    // pointers to w|bList
+const KNIGHT_ATT  = new Int32Array(64 * 2);
+const KING_ATT    = new Int32Array(64 * 2);
+const PAWN_ATT    = new Int32Array(2 * 64 * 2);   // [colour][sq]: what a pawn of that colour on sq attacks
+const BISHOP_RAYS = new Int32Array(64 * 2);       // bishop attacks on an empty board
+const ROOK_RAYS   = new Int32Array(64 * 2);
+const BETWEEN     = new Int32Array(64 * 64 * 2);  // [a][b]: the squares between a and b, none if they are not in line
+const LINE        = new Int32Array(64 * 64 * 2);  // [a][b]: the whole line through a and b, none if they are not in line
+const RIGHTS_MASK = new Int32Array(64);           // the rights that survive a move from or to the square
 
-let bdTurn   = 0;
-let bdRights = 0;
-let bdEp     = 0;
+//
+// Castling (Chess960). Rights are numbered 0 to 3: white king side, white queen
+// side, black king side, black queen side. setFen() records where each right's
+// king and rook start. The three masks are bits of the back rank's word (the
+// low one for white, the high one for black).
+//
 
-// Castling, set up by position() for each right that the position has (see CASTLE_KING_TO).
+const CASTLE_KING_TO = new Int32Array([6, 2, 62, 58]);
+const CASTLE_ROOK_TO = new Int32Array([5, 3, 61, 59]);
 
-const castleKingFr = new Uint8Array(4);    // where the king starts
-const castleRookFr = new Uint8Array(4);    // where the rook starts
-const castleLo     = new Uint8Array(4);    // the squares from Lo to Hi must be empty,
-const castleHi     = new Uint8Array(4);    // apart from the king and the rook
-const castleMove   = new Int32Array(4);    // the move
-const MASK_RIGHTS  = new Int8Array(144);   // the rights that are left after a move from or to a square
+const castleKingFrom = new Int32Array(4);
+const castleRookFrom = new Int32Array(4);
+const castleEmpty    = new Int32Array(4);  // must be empty: all that the king and rook cross or land on, but for the two of them
+const castleSafe     = new Int32Array(4);  // must not be attacked: the king's square, the squares it crosses and the one it lands on
+const castleShield   = new Int32Array(4);  // the corner next to a queen side rook on the b file: one of their rooks or queens there is only held off by the rook
 
-let uciChess960 = 0;  // the UCI_Chess960 option: castling is sent and read as king takes rook
+//
+// Sliders. A square's record is 8 words: mask lo, mask hi, magic lo, magic hi,
+// shift, and where its attack sets start in SLIDE_ATT. See bishopIdx().
+//
 
-const wList = new Uint8Array(16);
-const bList = new Uint8Array(16);
+const BISHOP_REC = new Int32Array(64 * 8);
+const ROOK_REC   = new Int32Array(64 * 8);
+const SLIDE_ATT  = new Int32Array(SLIDE_SIZE);
 
-const wbList = [wList, bList];
+//{{{  bishopIdx, rookIdx
+//
+// The index in SLIDE_ATT of the attack set (two words) of a slider on sq with
+// the given occupancy.
+//
 
-const wCounts = new Uint8Array(7);
-const bCounts = new Uint8Array(7);
+function bishopIdx (sq, occLo, occHi) {
 
-let wCount = 0;
-let bCount = 0;
+  const r = sq << 3;
 
-let loHash = 0;
-let hiHash = 0;
+  return BISHOP_REC[r+5] + (((Math.imul(occLo & BISHOP_REC[r], BISHOP_REC[r+2]) ^ Math.imul(occHi & BISHOP_REC[r+1], BISHOP_REC[r+3])) >>> BISHOP_REC[r+4]) << 1);
 
-// Keys of parts of the position for the correction history (see corrHist), kept up to
-// date in the same places as the hash: 0 the pawns of both sides, 1 the other white
-// pieces, 2 the other black pieces. CORR_KEY says which one a piece belongs to.
+}
 
-const corrKeys = new Int32Array(3);
-const CORR_KEY = new Int32Array([0, 0,1,1,1,1,1, 0,0, 0,2,2,2,2,2, 0]);
+function rookIdx (sq, occLo, occHi) {
 
-let repLo = 0;
-let repHi = 0;
+  const r = sq << 3;
 
-const repLoHash = new Int32Array(1024);
-const repHiHash = new Int32Array(1024);
+  return ROOK_REC[r+5] + (((Math.imul(occLo & ROOK_REC[r], ROOK_REC[r+2]) ^ Math.imul(occHi & ROOK_REC[r+1], ROOK_REC[r+3])) >>> ROOK_REC[r+4]) << 1);
 
-const ADJACENT = new Uint8Array(144);  // see initBoard()
-const ALIGNED  = Array.from({length: 144}, () => new Int8Array(144));  // see initBoard()
+}
+
+//}}}
+//{{{  initBoard
+
+const DIR_DF = new Int32Array([1, 1, -1, -1, 1, -1, 0, 0]);  // four bishop directions then four rook ones
+const DIR_DR = new Int32Array([1, -1, 1, -1, 0, 0, 1, -1]);
+
+const KNIGHT_DF = new Int32Array([1, 2, 2, 1, -1, -2, -2, -1]);
+const KNIGHT_DR = new Int32Array([2, 1, -1, -2, -2, -1, 1, 2]);
+
+const KING_DF = new Int32Array([1, 1, 1, 0, -1, -1, -1, 0]);
+const KING_DR = new Int32Array([1, 0, -1, -1, -1, 0, 1, 1]);
+
+let rayLo = 0;
+let rayHi = 0;
+
+function setBit (a, i, sq) {
+  a[i + (sq >>> 5)] |= 1 << (sq & 31);
+}
+
+//{{{  slideRays
+//
+// The attacks of a slider on sq in directions d0 to d0+3 with the given
+// occupancy, into rayLo and rayHi. With edges = 0 the last square of each ray
+// is left out (the occupancy mask of a magic).
+//
+
+function slideRays (sq, d0, occLo, occHi, edges) {
+
+  rayLo = 0;
+  rayHi = 0;
+
+  for (let d = d0; d < d0 + 4; d++) {
+
+    let f = (sq & 7) + DIR_DF[d];
+    let r = (sq >>> 3) + DIR_DR[d];
+
+    while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+
+      const nf = f + DIR_DF[d];
+      const nr = r + DIR_DR[d];
+
+      if (edges === 0 && (nf < 0 || nf > 7 || nr < 0 || nr > 7))
+        break;
+
+      const s = (r << 3) + f;
+
+      if (s < 32)
+        rayLo |= 1 << s;
+      else
+        rayHi |= 1 << (s - 32);
+
+      if (s < 32 && (occLo & (1 << s)) !== 0)
+        break;
+
+      if (s >= 32 && (occHi & (1 << (s - 32))) !== 0)
+        break;
+
+      f = nf;
+      r = nr;
+
+    }
+  }
+
+}
+
+//}}}
+//{{{  initMagics
+//
+// Fills the record and attack sets of each square of a bishop (d0 = 0) or rook
+// (d0 = 4) from its magic. The index is the top bits of
+// (occupancy lo * magic lo) ^ (occupancy hi * magic hi), one bit for each square
+// of the mask. Returns where the next attack set would go. The magics (lo and
+// hi for each square) were found by trial: tools/spike/perft.js as it was in
+// commit d3c53b5 does it in half a second.
+//
+
+const BISHOP_MAGICS = new Int32Array([
+  570614312, 33824836, 290489377, 83959809, 201867396, 42205888, 1184960707, 856064,
+  1107427857, 8192, -2105474808, 1078035014, 67655218, 136841728, -2147213180, -2029953023,
+  35143844, 69375507, 8200, 1124647298, 537006340, 1140868352, -2147482620, 41953292,
+  58720770, 805703680, 537003560, 624951812, 61997329, 136381478, 4194374, 71565912,
+  604241960, 813973888, 17457220, 807437824, 541147344, 603988202, 50462852, -2112749487,
+  557899778, 101712897, -2147434366, 553689088, 41476, 1148258560, 1073775937, 6816272,
+  1064961, -1878776576, 1476526592, 537398144, 277350404, 272924832, 273810432, 134481928,
+  65552, 17088512, 67392080, -2130640640, -1870591232, 67405856, 302252064, 574686208,
+  269485062, -2111764476, 622989716, 2099200, 42207778, 1573002, 75761732, 29376768,
+  16908692, 131104, 1107427673, 268567682, 554696961, 268566656, 16811009, 84706944,
+  8654856, 75503776, 27001347, 1141379088, 134431240, 441189378, 8210, 8391680,
+  541074577, 311448576, 2098452, 2100292, 134352906, -997719552, 268697732, 554828096,
+  136449, 537919488, 67829890, 1167130688, -1879046075, 71585792, 37750931, 138936320,
+  4194824, 302065729, 100665376, 135304195, 138413580, 17893376, 34375048, -1577025516,
+  3178536, 570826816, 16908676, 1493240128, 1074003970, 9176064, -939458560, 8651780,
+  1024, 1076166928, 83959818, 269492353, 4150, 268468384, 164354, -2076900814,
+]);
+
+const ROOK_MAGICS = new Int32Array([
+  33587584, 41967616, 268697858, 201855237, 134742025, 272777250, 1077938192, 3014848,
+  8421444, -1811406846, 541071490, 4194592, 75497730, 295168, 276824097, -2143174528,
+  72353796, 270532640, 2101260, 68198472, 1073774640, 10490881, -2143125496, 8982528,
+  16810116, 1074010240, 1075871748, 545260032, 343998466, 50595329, 269549697, 1082265984,
+  16960, -2147475438, 18890816, 2101256, 296230944, 1092372992, 538984964, 9437728,
+  9441537, 1077938176, 201343041, 75760256, 83886337, 10846792, 1073744129, 4203136,
+  75514690, 34111520, 1229602, 34611592, 8195, 52576785, -2130702326, 143213600,
+  67585, 1343227136, 16843777, -2128541694, 536871169, 671812, 1069634, -1610348847,
+  14745810, -2130673664, 4489251, 1082163266, 524353, 406867969, -2080342008, 8392704,
+  33620776, 16797700, 536875010, 1107558404, 55838122, 302022914, 1107824771, -1962930110,
+  532608, -2143272960, 671164418, 1074004993, 270536736, 16842816, 34078864, 302547072,
+  -2071984122, 33687552, 168035634, 655362, 17318401, 65548, 1050793, 1076560000,
+  4213889, 2097216, 655432, 2099232, 132168, 9766914, 83890316, 100671520,
+  8978500, 33570880, 1537, -2071969728, 268438530, 16777474, -2146172351, -2105540480,
+  24704, 4390963, 538977344, 8855569, 1614811169, -1610577727, 536873026, -2111306734,
+  67130630, 608706562, 403374148, 134177, 33687573, 1073873025, 50397345, 9052243,
+]);
+
+const magicBits = new Int32Array(12);
+
+function initMagics (rec, magics, d0, next) {
+
+  for (let sq = 0; sq < 64; sq++) {
+
+    slideRays(sq, d0, 0, 0, 0);
+
+    const maskLo = rayLo;
+    const maskHi = rayHi;
+
+    let n = 0;
+
+    for (let s = 0; s < 64; s++) {
+      if (s < 32 && (maskLo & (1 << s)) !== 0 || s >= 32 && (maskHi & (1 << (s - 32))) !== 0)
+        magicBits[n++] = s;
+    }
+
+    const size  = 1 << n;
+    const shift = 32 - n;
+    const mLo   = magics[sq << 1];
+    const mHi   = magics[(sq << 1) + 1];
+
+    for (let i = 0; i < size; i++) {
+
+      let lo = 0;
+      let hi = 0;
+
+      for (let b = 0; b < n; b++) {
+        if ((i & (1 << b)) !== 0) {
+          const s = magicBits[b];
+          if (s < 32)
+            lo |= 1 << s;
+          else
+            hi |= 1 << (s - 32);
+        }
+      }
+
+      slideRays(sq, d0, lo, hi, 1);
+
+      const a = next + (((Math.imul(lo, mLo) ^ Math.imul(hi, mHi)) >>> shift) << 1);
+
+      SLIDE_ATT[a]   = rayLo;
+      SLIDE_ATT[a+1] = rayHi;
+
+    }
+
+    const r = sq << 3;
+
+    rec[r]   = maskLo;
+    rec[r+1] = maskHi;
+    rec[r+2] = mLo;
+    rec[r+3] = mHi;
+    rec[r+4] = shift;
+    rec[r+5] = next;
+
+    next += size << 1;
+
+  }
+
+  return next;
+
+}
 
 //}}}
 
-//{{{  zobrist
+function initBoard () {
+
+  for (let sq = 0; sq < 64; sq++) {
+
+    const f = sq & 7;
+    const r = sq >>> 3;
+
+    //{{{  knight, king, pawn
+
+    for (let i = 0; i < 8; i++) {
+
+      const nf = f + KNIGHT_DF[i];
+      const nr = r + KNIGHT_DR[i];
+
+      if (nf >= 0 && nf < 8 && nr >= 0 && nr < 8)
+        setBit(KNIGHT_ATT, sq << 1, (nr << 3) + nf);
+
+      const kf = f + KING_DF[i];
+      const kr = r + KING_DR[i];
+
+      if (kf >= 0 && kf < 8 && kr >= 0 && kr < 8)
+        setBit(KING_ATT, sq << 1, (kr << 3) + kf);
+
+    }
+
+    if (r < 7) {
+      if (f > 0)
+        setBit(PAWN_ATT, ((WHITE << 6) | sq) << 1, sq + 7);
+      if (f < 7)
+        setBit(PAWN_ATT, ((WHITE << 6) | sq) << 1, sq + 9);
+    }
+
+    if (r > 0) {
+      if (f < 7)
+        setBit(PAWN_ATT, ((BLACK << 6) | sq) << 1, sq - 7);
+      if (f > 0)
+        setBit(PAWN_ATT, ((BLACK << 6) | sq) << 1, sq - 9);
+    }
+
+    //}}}
+    //{{{  rays, between, line
+
+    slideRays(sq, 0, 0, 0, 1);
+
+    BISHOP_RAYS[sq << 1]       = rayLo;
+    BISHOP_RAYS[(sq << 1) + 1] = rayHi;
+
+    slideRays(sq, 4, 0, 0, 1);
+
+    ROOK_RAYS[sq << 1]       = rayLo;
+    ROOK_RAYS[(sq << 1) + 1] = rayHi;
+
+    for (let d = 0; d < 8; d++) {
+
+      // the whole line through sq in this direction and the one opposite
+
+      let lineLo = 0;
+      let lineHi = 0;
+
+      for (let sign = -1; sign <= 1; sign += 2) {
+
+        let lf = f;
+        let lr = r;
+
+        while (lf >= 0 && lf < 8 && lr >= 0 && lr < 8) {
+
+          const s = (lr << 3) + lf;
+
+          if (s < 32)
+            lineLo |= 1 << s;
+          else
+            lineHi |= 1 << (s - 32);
+
+          lf += sign * DIR_DF[d];
+          lr += sign * DIR_DR[d];
+
+        }
+      }
+
+      let btwLo = 0;
+      let btwHi = 0;
+
+      let bf = f + DIR_DF[d];
+      let br = r + DIR_DR[d];
+
+      while (bf >= 0 && bf < 8 && br >= 0 && br < 8) {
+
+        const s = (br << 3) + bf;
+        const i = ((sq << 6) | s) << 1;
+
+        BETWEEN[i]   = btwLo;
+        BETWEEN[i+1] = btwHi;
+
+        LINE[i]   = lineLo;
+        LINE[i+1] = lineHi;
+
+        if (s < 32)
+          btwLo |= 1 << s;
+        else
+          btwHi |= 1 << (s - 32);
+
+        bf += DIR_DF[d];
+        br += DIR_DR[d];
+
+      }
+    }
+
+    //}}}
+
+  }
+
+  let next = 0;
+
+  next = initMagics(BISHOP_REC, BISHOP_MAGICS, 0, next);
+  next = initMagics(ROOK_REC,   ROOK_MAGICS,   4, next);
+
+  for (let i = 0; i < Z_SIZE; i++)
+    ZOB[i] = prngRand();
+
+  ZOB[Z_EP]   = 0;  // no en passant square
+  ZOB[Z_EP+1] = 0;
+
+}
+
+//}}}
+//{{{  setCastle
 //
-// Populated by initBoard().
+// Gives the side to move in pos[0] the right numbered r, with the rook on rookSq.
+// Nothing happens unless the king and that rook are on the back rank with the
+// rook on the right side of the king.
 //
 
-let loTurn = 0;
-let hiTurn = 0;
+function setCastle (r, rookSq) {
 
-const loObjPieces = new Int32Array(15 * 256);
-const hiObjPieces = new Int32Array(15 * 256);
+  const colour = r >>> 1;
+  const w      = colour;  // the back rank's word
+  const rank   = colour * 56;
 
-const loRights = new Int32Array(16);
-const hiRights = new Int32Array(16);
+  const kings = pos[P_PIECE + (KING << 1) + w] & pos[P_OCC + (colour << 1) + w] & (0xFF << (rank & 31));
+  const rooks = pos[P_PIECE + (ROOK << 1) + w] & pos[P_OCC + (colour << 1) + w];
 
-const loEP = new Int32Array(144);
-const hiEP = new Int32Array(144);
+  if (kings === 0 || (rooks & (1 << (rookSq & 31))) === 0)
+    return;
+
+  const kingSq = (w << 5) + 31 - Math.clz32(kings);
+
+  if ((r & 1) === 0 && rookSq < kingSq || (r & 1) !== 0 && rookSq > kingSq)
+    return;
+
+  const kingTo = CASTLE_KING_TO[r];
+  const rookTo = CASTLE_ROOK_TO[r];
+
+  const lo = Math.min(Math.min(kingSq, kingTo), Math.min(rookSq, rookTo));
+  const hi = Math.max(Math.max(kingSq, kingTo), Math.max(rookSq, rookTo));
+
+  let empty = 0;
+  let safe  = 0;
+
+  for (let sq = lo; sq <= hi; sq++) {
+
+    if (sq !== kingSq && sq !== rookSq)
+      empty |= 1 << (sq & 31);
+
+    if (sq >= Math.min(kingSq, kingTo) && sq <= Math.max(kingSq, kingTo))
+      safe |= 1 << (sq & 31);
+
+  }
+
+  castleKingFrom[r] = kingSq;
+  castleRookFrom[r] = rookSq;
+  castleEmpty[r]    = empty;
+  castleSafe[r]     = safe;
+  castleShield[r]   = ((r & 1) !== 0 && (rookSq & 7) === 1) ? 1 << (rank & 31) : 0;
+
+  RIGHTS_MASK[kingSq] &= ~(3 << (colour << 1));
+  RIGHTS_MASK[rookSq] &= ~(1 << r);
+
+  pos[P_RIGHTS] |= 1 << r;
+
+}
+
+//}}}
+//{{{  calcKey
+//
+// The hash key of the position at base, worked out from nothing, into keyLo and keyHi.
+//
+
+let keyLo = 0;
+let keyHi = 0;
+
+function calcKey (base) {
+
+  keyLo = ZOB[Z_RIGHTS + (pos[base + P_RIGHTS] << 1)]     ^ ZOB[Z_EP + (pos[base + P_EP] << 1)];
+  keyHi = ZOB[Z_RIGHTS + (pos[base + P_RIGHTS] << 1) + 1] ^ ZOB[Z_EP + (pos[base + P_EP] << 1) + 1];
+
+  if (pos[base + P_TURN] === BLACK) {
+    keyLo ^= ZOB[Z_TURN];
+    keyHi ^= ZOB[Z_TURN+1];
+  }
+
+  for (let sq = 0; sq < 64; sq++) {
+
+    const w = sq >>> 5;
+    const b = 1 << (sq & 31);
+
+    if (((pos[base + P_OCC + w] | pos[base + P_OCC + 2 + w]) & b) === 0)
+      continue;
+
+    const colour = ((pos[base + P_OCC + w] & b) !== 0) ? WHITE : BLACK;
+    const z      = ((colour * 6 + pieceType(base, sq)) << 7) + (sq << 1);
+
+    keyLo ^= ZOB[z];
+    keyHi ^= ZOB[z+1];
+
+  }
+
+}
+
+//}}}
+//{{{  setFen
+//
+// Sets the position at ply 0 from the first five fields of a FEN. Castling
+// rights are KQkq (the outermost rook on that side of the king) or the rook's
+// file letter.
+//
+
+function setFen (fen) {  // @types fen:str
+
+  const parts = fen.split(' ');
+  const board = parts[0];
+
+  for (let i = 0; i < POS_SIZE; i++)
+    pos[i] = 0;
+
+  let sq = 56;
+
+  for (let i = 0; i < board.length; i++) {
+
+    const c = board.charCodeAt(i);
+
+    if (c === 47)                  // '/'
+      sq -= 16;
+
+    else if (c >= 48 && c <= 57)   // a digit
+      sq += c - 48;
+
+    else {
+
+      const colour = (c >= 97) ? BLACK : WHITE;
+      const l      = c | 32;  // lower case
+
+      let type = PAWN;
+
+      if (l === 110)
+        type = KNIGHT;
+      else if (l === 98)
+        type = BISHOP;
+      else if (l === 114)
+        type = ROOK;
+      else if (l === 113)
+        type = QUEEN;
+      else if (l === 107)
+        type = KING;
+
+      pos[P_COUNT]++;
+
+      setBit(pos, P_OCC + (colour << 1), sq);
+      setBit(pos, P_PIECE + (type << 1), sq);
+
+      sq++;
+
+    }
+  }
+
+  if (parts.length > 1)
+    pos[P_TURN] = (parts[1].charCodeAt(0) === 119) ? WHITE : BLACK;
+
+  for (let i = 0; i < 64; i++)
+    RIGHTS_MASK[i] = 15;
+
+  const rights = (parts.length > 2) ? parts[2] : '-';
+
+  for (let i = 0; i < rights.length; i++) {
+
+    const c      = rights.charCodeAt(i);
+    const colour = (c >= 97) ? BLACK : WHITE;
+    const l      = c | 32;  // lower case
+    const rank   = colour * 56;
+    const rooks  = pos[P_PIECE + (ROOK << 1) + colour] & pos[P_OCC + (colour << 1) + colour];
+    const kings  = pos[P_PIECE + (KING << 1) + colour] & pos[P_OCC + (colour << 1) + colour] & (0xFF << (rank & 31));
+
+    if (kings === 0)
+      continue;
+
+    const kingFile = (31 - Math.clz32(kings)) & 7;
+
+    if (l === 107) {  // k: the rook nearest the h file
+
+      for (let f = 7; f > kingFile; f--) {
+        if ((rooks & (1 << ((rank + f) & 31))) !== 0) {
+          setCastle(colour << 1, rank + f);
+          break;
+        }
+      }
+
+    }
+
+    else if (l === 113) {  // q: the rook nearest the a file
+
+      for (let f = 0; f < kingFile; f++) {
+        if ((rooks & (1 << ((rank + f) & 31))) !== 0) {
+          setCastle((colour << 1) + 1, rank + f);
+          break;
+        }
+      }
+
+    }
+
+    else if (l >= 97 && l <= 104) {  // a to h: the rook on that file
+
+      const f = l - 97;
+
+      setCastle((colour << 1) + ((f > kingFile) ? 0 : 1), rank + f);
+
+    }
+
+  }
+
+  const ep = (parts.length > 3) ? parts[3] : '-';
+
+  // the en passant square is only kept when one of the side to move's pawns attacks it
+
+  if (ep.charCodeAt(0) !== 45) {
+
+    const sq = ((ep.charCodeAt(1) - 49) << 3) + ep.charCodeAt(0) - 97;
+    const us = pos[P_TURN];
+    const e  = (((us ^ 1) << 6) | sq) << 1;
+
+    if (((PAWN_ATT[e] & pos[P_PIECE] & pos[P_OCC + (us << 1)]) | (PAWN_ATT[e+1] & pos[P_PIECE + 1] & pos[P_OCC + (us << 1) + 1])) !== 0)
+      pos[P_EP] = sq;
+
+  }
+
+  if (parts.length > 4)
+    pos[P_FIFTY] = parseInt(parts[4]);
+
+  calcKey(0);
+
+  pos[P_KEY]   = keyLo;
+  pos[P_KEY+1] = keyHi;
+
+}
 
 //}}}
 
 //{{{  position
+//
+// Sets the root (ply 0) from a FEN and the moves played from it.
+//
 
-function position (bd, turn, rights, ep, moves) {  // @types bd:str turn:str rights:str ep:str moves:strarr
+const repLo = new Int32Array(1024 + MAX_PLY);  // the keys of the game's positions since the last pawn move or capture, then the search's
+const repHi = new Int32Array(1024 + MAX_PLY);
 
-  for (let i=0; i < nodes.length; i++)
-    initNode(nodes[i]);
+let repBase = 0;  // where the root's key is
 
-  loHash = 0;
-  hiHash = 0;
+let uciChess960 = 0;  // the UCI_Chess960 option: castling is sent and read as king takes rook
 
-  corrKeys[0] = 0;
-  corrKeys[1] = 0;
-  corrKeys[2] = 0;
+function position (fen, moveStrs) {  // @types fen:str moveStrs:strarr
 
-  //{{{  turn
+  setFen(fen);
 
-  if (turn == 'w')
-    bdTurn = WHITE;
+  repBase  = 0;
+  repLo[0] = pos[P_KEY];
+  repHi[0] = pos[P_KEY + 1];
 
-  else {
-    bdTurn = BLACK;
-    loHash ^= loTurn;
-    hiHash ^= hiTurn;
-  }
-  //}}}
-  //{{{  board
-  bdB.fill(EDGE);
+  for (let i = 0; i < moveStrs.length; i++) {
 
-  for (var i=0; i < B88.length; i++)
-    bdB[B88[i]] = 0;
+    genPrep(0, 0);
 
-  bdZ.fill(NO_Z);
+    const n = genMoves(0, 0, 0, NOISY | QUIET);
 
-  wCounts.fill(0);
-  bCounts.fill(0);
+    for (let j = 0; j < n; j++) {
 
-  wList.fill(EMPTY);
-  bList.fill(EMPTY);
-
-  wCount = 1;
-  bCount = 1;
-
-  let sq = 0;
-
-  for (let j=0; j < bd.length; j++) {
-
-    const ch  = bd.charAt(j);
-    const chn = bd.charCodeAt(j) - 48;  // '1'-'8' -> 1-8, anything else is out of range
-
-    while (bdB[sq] === EDGE)
-      sq++;
-
-    if (chn < 1 || chn > 8) {
-
-      if (ch != '/') {
-
-        const obj   = MAP[ch];
-        const piece = obj & PIECE_MASK;
-        const col   = obj & COLOR_MASK;
-
-        bdB[sq] = obj;
-
-        if (col === WHITE) {
-          if (piece === KING) {
-            wList[0] = sq;
-            bdZ[sq] = 0;
-            wCounts[KING]++;
-          }
-          else {
-            wList[wCount] = sq;
-            bdZ[sq] = wCount;
-            wCounts[piece]++;
-            wCount++;
-          }
-        }
-
-        else {
-          if (piece === KING) {
-            bList[0] = sq;
-            bdZ[sq] = 0;
-            bCounts[KING]++;
-          }
-          else {
-            bList[bCount] = sq;
-            bdZ[sq] = bCount;
-            bCounts[piece]++;
-            bCount++;
-          }
-        }
-
-        loHash ^= loObjPieces[(obj << 8) + sq];
-        hiHash ^= hiObjPieces[(obj << 8) + sq];
-        corrKeys[CORR_KEY[obj]] ^= loObjPieces[(obj << 8) + sq];
-
-        sq++;
-      }
-    }
-
-    else {
-
-      for (let k=0; k < chn; k++) {
-        bdB[sq] = 0;
-        sq++;
-      }
-    }
-
-  }
-
-  //}}}
-  //{{{  rights
-  //
-  // K, Q, k and q are the outermost rook on that side of the king, which is the h or a
-  // rook in standard chess (and X-FEN in FRC). A file letter is the rook on that file,
-  // A-H for white and a-h for black (Shredder-FEN, for FRC). A right is ignored if the
-  // king is not on its back rank or the rook is not there.
-
-  bdRights = 0;
-
-  MASK_RIGHTS.fill(15);
-
-  for (let i=0; i < rights.length; i++) {
-
-    const code   = rights.charCodeAt(i);
-    const col    = code < 97 ? WHITE : BLACK;         // upper case is white
-    const letter = code < 97 ? code + 32 : code;      // in lower case
-    const kingSq = col === WHITE ? wList[0] : bList[0];
-    const a      = col === WHITE ? A1 : A8;           // the a file square of the back rank
-    const rook   = ROOK | col;
-
-    if (kingSq < a || kingSq > a + 7)
-      continue;
-
-    let rookSq = 0;
-
-    if (letter === 107) {                             // k
-      for (let sq = a + 7; sq > kingSq && rookSq === 0; sq--)
-        if (bdB[sq] === rook)
-          rookSq = sq;
-    }
-
-    else if (letter === 113) {                        // q
-      for (let sq = a; sq < kingSq && rookSq === 0; sq++)
-        if (bdB[sq] === rook)
-          rookSq = sq;
-    }
-
-    else if (letter >= 97 && letter <= 104) {         // a to h
-      if (bdB[a + letter - 97] === rook)
-        rookSq = a + letter - 97;
-    }
-
-    if (rookSq === 0)
-      continue;
-
-    const side   = (col === WHITE ? 0 : 2) + (rookSq > kingSq ? 0 : 1);
-    const kingTo = CASTLE_KING_TO[side];
-    const rookTo = CASTLE_ROOK_TO[side];
-
-    bdRights |= 1 << side;
-
-    castleKingFr[side] = kingSq;
-    castleRookFr[side] = rookSq;
-    castleLo[side]     = Math.min(Math.min(kingSq, rookSq), Math.min(kingTo, rookTo));
-    castleHi[side]     = Math.max(Math.max(kingSq, rookSq), Math.max(kingTo, rookTo));
-    castleMove[side]   = MOVE_CASTLE_MASK | ((KING | col) << MOVE_FROBJ_BITS) | (kingSq << MOVE_FR_BITS) | kingTo;
-
-    MASK_RIGHTS[kingSq] &= col === WHITE ? ~WHITE_RIGHTS : ~BLACK_RIGHTS;  // a king move loses both
-    MASK_RIGHTS[rookSq] &= ~(1 << side);
-  }
-
-  loHash ^= loRights[bdRights];
-  hiHash ^= hiRights[bdRights];
-
-  //}}}
-  //{{{  ep
-  if (ep.length === 2)
-    bdEp = COORDS.indexOf(ep)
-  else
-    bdEp = 0;
-
-  loHash ^= loEP[bdEp];
-  hiHash ^= hiEP[bdEp];
-  //}}}
-
-  repLo = 0;
-  repHi = 0;
-
-  //{{{  play moves
-  for (let i=0; i < moves.length; i++) {
-    // play move
-
-    const moveStr = moves[i];
-
-    let move = 0;
-
-    genMoves(rootNode, bdTurn);
-
-    while ((move = getNextMove(rootNode)) !== 0) {
-
-      const moveStr2 = formatMove(move);
-
-      if (moveStr == moveStr2) {
-        makeMoveA(rootNode, move);
-        bdTurn ^= COLOR_MASK;
+      if (formatMove(moves[j]) == moveStrs[i]) {
+        playMove(moves[j]);
         break;
       }
 
     }
 
-    if (repHi >= 640) {
-      // long game: keep the last 128 plies so the rep stack cannot overflow. anything older
-      // is either before an irreversible move or already a 50 move draw, so isDraw() is unaffected
-      const keepFrom = Math.max(repLo, repHi - 128);
-      for (let k=keepFrom; k < repHi; k++) {
-        repLoHash[k-keepFrom] = repLoHash[k];
-        repHiHash[k-keepFrom] = repHiHash[k];
-      }
-      repHi -= keepFrom;
-      repLo  = Math.max(0, repLo - keepFrom);
-    }
-
-  }
-  //}}}
-  //{{{  compact lists
-  const wList2 = new Uint8Array(16);
-  const bList2 = new Uint8Array(16);
-
-  let next = 0;
-
-  for (let i=0; i < 16; i++) {
-    const sq = wList[i];
-    if (sq) {
-      bdZ[sq] = next;
-      wList2[next++] = sq;
-    }
   }
 
-  wList.set(wList2);
-
-  next = 0;
-
-  for (let i=0; i < 16; i++) {
-    const sq = bList[i];
-    if (sq) {
-      bdZ[sq] = next;
-      bList2[next++] = sq;
-    }
-  }
-
-  bList.set(bList2);
-
-  //}}}
-  //{{{  update accumulators
-
-  const a  = net_acc;
-  const o1 = rootNode.acc1;
-  const o2 = rootNode.acc2;
-
-  a.set(net_h1_b, o1);
-  a.set(net_h1_b, o2);
-
-  for (let sq=0; sq < 64; sq++) {
-
-    const fr    = B88[sq];
-    const frObj = bdB[fr];
-
-    if (frObj === 0)
-      continue;
-
-    const off1 = IMAP[(frObj << 8) + fr];
-
-    for (let h=0; h < NET_H1_SIZE; h++) {
-      const idx1 = off1 + h;
-      a[o1 + h] += net_h1_w_flat[idx1];
-      a[o2 + h] += net_h2_w_flat[idx1];
-    }
-
-  }
-
-  rootNode.accDirty = 0;
-
-  //}}}
-
-  initNode(rootNode);
+  netFresh(0);
 
 }
 
 //}}}
-//{{{  isAttacked
+//{{{  playMove
+//
+// Makes a move at the root: the root becomes the position after it. The net's
+// accumulators are not kept up (see netFresh()).
+//
 
-function isKingAttacked (byCol) {
+function playMove (move) {
 
-  const list = wbList[(byCol ^ COLOUR_MASK) >>> 3];
+  makeMove(0, move);
 
-  return isAttacked(list[0], byCol);
+  for (let i = 0; i < POS_SIZE; i++)
+    pos[i] = pos[POS_SIZE + i];
 
-}
+  pos[P_MOVE] = 0;
 
-function isAttacked (to, byCol) {
+  // nothing from before a pawn move or capture can be repeated
 
-  const b = bdB;
+  if (pos[P_FIFTY] === 0 || repBase >= 1023)
+    repBase = 0;
+  else
+    repBase++;
 
-  let fr;
-
-  //{{{  colour stuff
-
-  if (byCol === WHITE) {
-
-    if (b[to+13] === W_PAWN || b[to+11] === W_PAWN)
-      return 1;
-
-    var RQ = IS_WRQ;
-    var BQ = IS_WBQ;
-  }
-
-  else {
-
-    if (b[to-13] === B_PAWN || b[to-11] === B_PAWN)
-      return 1;
-
-    var RQ = IS_BRQ;
-    var BQ = IS_BBQ;
-  }
-
-  //}}}
-
-  const knight = KNIGHT | byCol;
-  const king   = KING   | byCol;
-
-  //{{{  jumpers
-
-  // kings implicitly handled by movegen rules
-
-  if (b[to + -10] === knight) return 1;
-  if (b[to + -23] === knight) return 1;
-  if (b[to + -14] === knight) return 1;
-  if (b[to + -25] === knight) return 1;
-  if (b[to +  10] === knight) return 1;
-  if (b[to +  23] === knight) return 1;
-  if (b[to +  14] === knight) return 1;
-  if (b[to +  25] === knight) return 1;
-  //}}}
-  //{{{  sliders
-
-  fr = to + 1;  while (b[fr] === 0) fr += 1;  if (RQ[b[fr]] !== 0) return 1;
-  fr = to - 1;  while (b[fr] === 0) fr -= 1;  if (RQ[b[fr]] !== 0) return 1;
-  fr = to + 12; while (b[fr] === 0) fr += 12; if (RQ[b[fr]] !== 0) return 1;
-  fr = to - 12; while (b[fr] === 0) fr -= 12; if (RQ[b[fr]] !== 0) return 1;
-  fr = to + 11; while (b[fr] === 0) fr += 11; if (BQ[b[fr]] !== 0) return 1;
-  fr = to - 11; while (b[fr] === 0) fr -= 11; if (BQ[b[fr]] !== 0) return 1;
-  fr = to + 13; while (b[fr] === 0) fr += 13; if (BQ[b[fr]] !== 0) return 1;
-  fr = to - 13; while (b[fr] === 0) fr -= 13; if (BQ[b[fr]] !== 0) return 1;
-  //}}}
-
-  return 0;
+  repLo[repBase] = pos[P_KEY];
+  repHi[repBase] = pos[P_KEY + 1];
 
 }
 
 //}}}
 //{{{  isDraw
+//
+// Is the position at base drawn by the fifty move rule, by repeating an earlier
+// position (once is enough) or because neither side can mate?
+//
 
-function isDraw () {
+function isDraw (base) {
 
-  //{{{  50 move rule
+  const fifty = pos[base + P_FIFTY];
 
-  if (repHi - repLo >= 100)
+  if (fifty >= 100)
     return 1;
 
-  //}}}
-  //{{{  reps
+  const kLo = pos[base + P_KEY];
+  const kHi = pos[base + P_KEY + 1];
+  const i0  = repBase + (base >>> POS_BITS);
 
-  for (let i=repHi-5; i >= repLo; i -= 2) {
-
-    if (repLoHash[i] === loHash && repHiHash[i] === hiHash)
+  for (let i = i0 - 4; i >= 0 && i >= i0 - fifty; i -= 2) {
+    if (repLo[i] === kLo && repHi[i] === kHi)
       return 1;
-
   }
 
-  //}}}
-  //{{{  insufficient material
+  // bare kings, or a lone knight or bishop
 
-  const numPieces = wCount + bCount;
+  const count = pos[base + P_COUNT];
 
-  if (numPieces === 2)
+  if (count === 2)
     return 1;
 
-  const wNumBishops = wCounts[BISHOP];
-  const wNumKnights = wCounts[KNIGHT];
-
-  const bNumBishops = bCounts[BISHOP];
-  const bNumKnights = bCounts[KNIGHT];
-
-  if (numPieces === 3 && (wNumKnights !== 0 || wNumBishops !== 0 || bNumKnights !== 0 || bNumBishops !== 0))
+  if (count === 3 && (pos[base + P_PIECE + 2] | pos[base + P_PIECE + 3] | pos[base + P_PIECE + 4] | pos[base + P_PIECE + 5]) !== 0)
     return 1;
-
-  //}}}
 
   return 0;
 
@@ -1313,40 +1245,54 @@ function isDraw () {
 
 //}}}
 //{{{  formatFen
+//
+// The FEN of the position at base. The move number is always 1.
+//
 
-function formatFen (turn) {
+function formatFen (base) {
 
-  var fen = '';
-  var n   = 0;
+  let fen = '';
+  let n   = 0;
 
   //{{{  board
 
-  for (var i=0; i < 8; i++) {
-    for (var j=0; j < 8; j++) {
-      var sq  = B88[i*8 + j]
-      var obj = bdB[sq];
-      if (obj === 0)
+  for (let rank = 7; rank >= 0; rank--) {
+
+    for (let file = 0; file < 8; file++) {
+
+      const sq = (rank << 3) + file;
+      const w  = sq >>> 5;
+      const b  = 1 << (sq & 31);
+
+      if (((pos[base + P_OCC + w] | pos[base + P_OCC + 2 + w]) & b) === 0)
         n++;
+
       else {
+
         if (n) {
           fen += '' + n;
           n = 0;
         }
-        fen += UMAP[obj];
+
+        fen += PIECE_CHARS[(((pos[base + P_OCC + w] & b) !== 0) ? 0 : 6) + pieceType(base, sq)];
+
       }
     }
+
     if (n) {
       fen += '' + n;
       n = 0;
     }
-    if (i < 7)
+
+    if (rank > 0)
       fen += '/';
+
   }
 
   //}}}
   //{{{  stm
 
-  if (turn === WHITE)
+  if (pos[base + P_TURN] === WHITE)
     fen += ' w';
   else
     fen += ' b';
@@ -1354,41 +1300,43 @@ function formatFen (turn) {
   //}}}
   //{{{  rights
 
-  // K and Q mean the outermost rook on that side of the king, as position() reads them. A right
+  // K and Q mean the outermost rook on that side of the king, as setFen() reads them. A right
   // that belongs to another rook (Chess960) is written as that rook's file letter.
 
-  if (bdRights) {
+  const rights = pos[base + P_RIGHTS];
+
+  if (rights) {
 
     fen += ' ';
 
-    for (let side=0; side < 4; side++) {
+    for (let r = 0; r < 4; r++) {
 
-      if ((bdRights & (1 << side)) === 0)
+      if ((rights & (1 << r)) === 0)
         continue;
 
-      const col    = side < 2 ? WHITE : BLACK;
-      const a      = col === WHITE ? A1 : A8;  // the a file square of the back rank
-      const rook   = ROOK | col;
-      const kingSq = castleKingFr[side];
-      const rookSq = castleRookFr[side];
+      const colour = r >>> 1;
+      const a      = colour * 56;  // the a file square of the back rank
+      const rooks  = pos[base + P_PIECE + (ROOK << 1) + colour] & pos[base + P_OCC + (colour << 1) + colour];
+      const kingSq = castleKingFrom[r];
+      const rookSq = castleRookFrom[r];
 
-      let outer = 0;
+      let outer = -1;
 
-      if ((side & 1) === 0) {
-        for (let sq = a + 7; sq > kingSq && outer === 0; sq--)
-          if (bdB[sq] === rook)
+      if ((r & 1) === 0) {
+        for (let sq = a + 7; sq > kingSq && outer < 0; sq--)
+          if ((rooks & (1 << (sq & 31))) !== 0)
             outer = sq;
       }
 
       else {
-        for (let sq = a; sq < kingSq && outer === 0; sq++)
-          if (bdB[sq] === rook)
+        for (let sq = a; sq < kingSq && outer < 0; sq++)
+          if ((rooks & (1 << (sq & 31))) !== 0)
             outer = sq;
       }
 
-      const code = rookSq === outer ? ((side & 1) === 0 ? 107 : 113) : 97 + rookSq - a;  // k, q or the file letter
+      const code = rookSq === outer ? ((r & 1) === 0 ? 107 : 113) : 97 + rookSq - a;  // k, q or the file letter
 
-      fen += String.fromCharCode(col === WHITE ? code - 32 : code);  // upper case for white
+      fen += String.fromCharCode(colour === WHITE ? code - 32 : code);  // upper case for white
 
     }
   }
@@ -1399,15 +1347,15 @@ function formatFen (turn) {
   //}}}
   //{{{  ep
 
-  if (bdEp)
-    fen += ' ' + COORDS[bdEp];
+  if (pos[base + P_EP])
+    fen += ' ' + COORDS[pos[base + P_EP]];
 
   else
     fen += ' -';
 
   //}}}
 
-  fen += ' 0 1';
+  fen += ' ' + pos[base + P_FIFTY] + ' 1';
 
   return fen;
 
@@ -1482,878 +1430,20 @@ function flipFen (fen) {  // @types fen:str
 }
 
 //}}}
-//{{{  makeMoveA and helpers
 
-//{{{  castleSide
-
-function castleSide (kingTo) {
-
-  return kingTo === G1 ? 0 : kingTo === C1 ? 1 : kingTo === G8 ? 2 : 3;
-
-}
-
-//}}}
-//{{{  makeCastle
-
-// The rook's half of castling. makeMoveA() has already moved the king from fr to to like
-// any other piece. In FRC the squares can overlap: the king may have landed on the rook
-// (node.toZ is then the rook's place in the piece list) or not have moved at all, the
-// rook may land where the king was, and the rook may already be where it is going.
-
-function makeCastle (node, fr, to, col) {
-
-  const b = bdB;
-  const z = bdZ;
-
-  const side   = castleSide(to);
-  const rook   = ROOK | col;
-  const rookFr = castleRookFr[side];
-  const rookTo = CASTLE_ROOK_TO[side];
-  const rookZ  = rookFr === to ? node.toZ : z[rookFr];
-  const child  = node.childNode;
-
-  child.ueType  = UE_CASTLE;
-  child.ueArgs0 = KING | col;
-  child.ueArgs1 = fr;
-  child.ueArgs2 = to;
-  child.ueArgs3 = rook;
-  child.ueArgs4 = rookFr;
-  child.ueArgs5 = rookTo;
-
-  if (rookFr !== to) {
-    b[rookFr] = 0;
-    z[rookFr] = NO_Z;
-  }
-
-  b[rookTo] = rook;
-  z[rookTo] = rookZ;
-
-  wbList[col >>> 3][rookZ] = rookTo;
-
-  loHash ^= loObjPieces[(rook << 8) + rookFr];
-  hiHash ^= hiObjPieces[(rook << 8) + rookFr];
-  corrKeys[CORR_KEY[rook]] ^= loObjPieces[(rook << 8) + rookFr];
-  loHash ^= loObjPieces[(rook << 8) + rookTo];
-  hiHash ^= hiObjPieces[(rook << 8) + rookTo];
-  corrKeys[CORR_KEY[rook]] ^= loObjPieces[(rook << 8) + rookTo];
-
-}
-
-//}}}
-//{{{  makeMoveA
-
-function makeMoveA (node, move) {
-
-  const b = bdB;
-  const z = bdZ;
-
-  const fr      = (move & MOVE_FR_MASK   ) >>> MOVE_FR_BITS;
-  const to      = (move & MOVE_TO_MASK   ) >>> MOVE_TO_BITS;
-  const toObj   = (move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS;
-  const frObj   = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const frPiece = frObj & PIECE_MASK;
-  const frCol   = frObj & COLOR_MASK;
-
-  const child = node.childNode;  // records the accumulator update, applied lazily by netEval()
-
-  child.accDirty = 1;
-
-  //{{{  slide piece
-
-  b[fr] = 0;
-  b[to] = frObj;
-
-  node.frZ = z[fr];
-  node.toZ = z[to];
-
-  z[fr] = NO_Z;
-  z[to] = node.frZ;
-
-  loHash ^= loObjPieces[(frObj << 8) + fr];
-  hiHash ^= hiObjPieces[(frObj << 8) + fr];
-  corrKeys[CORR_KEY[frObj]] ^= loObjPieces[(frObj << 8) + fr];
-
-  loHash ^= loObjPieces[(frObj << 8) + to];
-  hiHash ^= hiObjPieces[(frObj << 8) + to];
-  corrKeys[CORR_KEY[frObj]] ^= loObjPieces[(frObj << 8) + to];
-
-  wbList[frCol >>> 3][node.frZ] = to;
-
-  //}}}
-  //{{{  clear rights
-
-  if (bdRights !== 0) {
-
-    loHash ^= loRights[bdRights];
-    hiHash ^= hiRights[bdRights];
-
-    bdRights &= MASK_RIGHTS[fr] & MASK_RIGHTS[to];
-
-    loHash ^= loRights[bdRights];
-    hiHash ^= hiRights[bdRights];
-
-  }
-
-  //}}}
-
-  if (toObj !== 0) {
-    //{{{  capture and log it
-
-    const toPiece = toObj & PIECE_MASK;
-    const toCol   = toObj & COLOR_MASK;
-
-    loHash ^= loObjPieces[(toObj << 8) + to];
-    hiHash ^= hiObjPieces[(toObj << 8) + to];
-    corrKeys[CORR_KEY[toObj]] ^= loObjPieces[(toObj << 8) + to];
-
-    if (toCol === WHITE) {
-
-      wList[node.toZ] = EMPTY;
-
-      wCounts[toPiece]--;
-      wCount--;
-    }
-
-    else {
-
-      bList[node.toZ] = EMPTY;
-
-      bCounts[toPiece]--;
-      bCount--;
-    }
-
-    child.ueType = UE_CAPTURE;
-    child.ueArgs0 = frObj;
-    child.ueArgs1 = fr;
-    child.ueArgs2 = toObj;
-    child.ueArgs3 = to;
-
-    //}}}
-  }
-
-  else {
-    //{{{  log move
-
-    child.ueType = UE_MOVE;
-    child.ueArgs0 = frObj;
-    child.ueArgs1 = fr;
-    child.ueArgs2 = to;
-
-    //}}}
-  }
-
-  //{{{  reset ep
-
-  loHash ^= loEP[bdEp];
-  hiHash ^= hiEP[bdEp];
-
-  bdEp = 0;
-
-  loHash ^= loEP[bdEp];
-  hiHash ^= hiEP[bdEp];
-  //}}}
-
-  if ((move & MOVE_SPECIAL_MASK) !== 0) {
-    //{{{  ikky stuff
-
-    if (frCol === WHITE) {
-      //{{{  white
-
-      const ep = to + 12;
-
-      if ((move & MOVE_EPMAKE_MASK) !== 0) {
-        //{{{  ep push
-
-        child.ueType = UE_MOVE;
-        child.ueArgs0 = frObj;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-
-        loHash ^= loEP[bdEp];
-        hiHash ^= hiEP[bdEp];
-
-        bdEp = ep;
-
-        loHash ^= loEP[bdEp];
-        hiHash ^= hiEP[bdEp];
-
-        //}}}
-      }
-
-      else if ((move & MOVE_EPTAKE_MASK) !== 0) {
-        //{{{  ep
-
-        child.ueType = UE_EPCAPTURE;
-        child.ueArgs0 = frObj;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = B_PAWN;
-        child.ueArgs4 = ep;
-
-        b[ep]    = 0;
-        node.epZ = z[ep];
-        z[ep]    = NO_Z;
-
-        bList[node.epZ] = EMPTY;
-
-        loHash ^= loObjPieces[(B_PAWN << 8) + ep];
-        hiHash ^= hiObjPieces[(B_PAWN << 8) + ep];
-        corrKeys[CORR_KEY[B_PAWN]] ^= loObjPieces[(B_PAWN << 8) + ep];
-
-        bCounts[PAWN]--;
-        bCount--;
-
-        //}}}
-      }
-
-      else if ((move & MOVE_PROMOTE_MASK) !== 0) {
-        //{{{  promote
-
-        const pro = ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 2;  //NBRQ
-        b[to]     = WHITE | pro;
-
-        child.ueType = UE_PROMOTE;
-        child.ueArgs0 = W_PAWN;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = toObj;
-        child.ueArgs4 = pro|WHITE;
-
-        loHash ^= loObjPieces[(W_PAWN << 8) + to];
-        hiHash ^= hiObjPieces[(W_PAWN << 8) + to];
-        corrKeys[CORR_KEY[W_PAWN]] ^= loObjPieces[(W_PAWN << 8) + to];
-        loHash ^= loObjPieces[((WHITE|pro) << 8) + to];
-        hiHash ^= hiObjPieces[((WHITE|pro) << 8) + to];
-        corrKeys[CORR_KEY[(WHITE|pro)]] ^= loObjPieces[((WHITE|pro) << 8) + to];
-
-        wCounts[PAWN]--;
-        wCounts[pro]++;
-
-        //}}}
-      }
-
-      else if ((move & MOVE_CASTLE_MASK) !== 0)
-        //{{{  castle
-
-        makeCastle(node, fr, to, WHITE);
-
-        //}}}
-
-      //}}}
-    }
-
-    else {
-      //{{{  black
-
-      const ep = to - 12;
-
-      if ((move & MOVE_EPMAKE_MASK) !== 0) {
-        //{{{  ep push
-
-        child.ueType = UE_MOVE;
-        child.ueArgs0 = frObj;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-
-        loHash ^= loEP[bdEp];
-        hiHash ^= hiEP[bdEp];
-
-        bdEp = ep;
-
-        loHash ^= loEP[bdEp];
-        hiHash ^= hiEP[bdEp];
-
-        //}}}
-      }
-
-      else if ((move & MOVE_EPTAKE_MASK) !== 0) {
-        //{{{  ep
-
-        child.ueType = UE_EPCAPTURE;
-        child.ueArgs0 = frObj;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = W_PAWN;
-        child.ueArgs4 = ep;
-
-        b[ep]    = 0;
-        node.epZ = z[ep];
-        z[ep]    = NO_Z;
-
-        wList[node.epZ] = EMPTY;
-
-        loHash ^= loObjPieces[(W_PAWN << 8) + ep];
-        hiHash ^= hiObjPieces[(W_PAWN << 8) + ep];
-        corrKeys[CORR_KEY[W_PAWN]] ^= loObjPieces[(W_PAWN << 8) + ep];
-
-        wCounts[PAWN]--;
-        wCount--;
-
-        //}}}
-      }
-
-      else if ((move & MOVE_PROMOTE_MASK) !== 0) {
-        //{{{  promote
-
-        const pro = ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 2;  //NBRQ
-        b[to]     = BLACK | pro;
-
-        child.ueType = UE_PROMOTE;
-        child.ueArgs0 = B_PAWN;
-        child.ueArgs1 = fr;
-        child.ueArgs2 = to;
-        child.ueArgs3 = toObj;
-        child.ueArgs4 = pro|BLACK;
-
-        loHash ^= loObjPieces[(B_PAWN << 8) + to];
-        hiHash ^= hiObjPieces[(B_PAWN << 8) + to];
-        corrKeys[CORR_KEY[B_PAWN]] ^= loObjPieces[(B_PAWN << 8) + to];
-        loHash ^= loObjPieces[((pro|BLACK) << 8) + to];
-        hiHash ^= hiObjPieces[((pro|BLACK) << 8) + to];
-        corrKeys[CORR_KEY[(pro|BLACK)]] ^= loObjPieces[((pro|BLACK) << 8) + to];
-
-        bCounts[PAWN]--;
-        bCounts[pro]++;
-
-        //}}}
-      }
-
-      else if ((move & MOVE_CASTLE_MASK) !== 0)
-        //{{{  castle
-
-        makeCastle(node, fr, to, BLACK);
-
-        //}}}
-
-      //}}}
-    }
-    //}}}
-  }
-
-  //{{{  flip turn in hash
-
-  loHash ^= loTurn;
-  hiHash ^= hiTurn;
-
-  //}}}
-  //{{{  push rep hash
-  //
-  // Repetitions are cancelled by pawn moves, castling, captures, EP
-  // and promotions; i.e. moves that are not reversible.  The nearest
-  // repetition is 5 indexes back from the current one and then that
-  // and every other one entry is a possible rep.  Can also check for
-  // 50 move rule by testing hi-lo >= 100 - it's not perfect because of
-  // the pawn move reset but it's a type 2 error, so safe.
-  //
-
-  repLoHash[repHi] = loHash;
-  repHiHash[repHi] = hiHash;
-
-  repHi++;
-
-  if ((move & (MOVE_SPECIAL_MASK | MOVE_TOOBJ_MASK)) || frPiece === PAWN)
-    repLo = repHi;
-
-  //}}}
-
-}
-
-//}}}
-//}}}
-//{{{  unmakeMove
-
-function unmakeMove (node, move) {
-
-  const b = bdB;
-  const z = bdZ;
-
-  const fr    = (move & MOVE_FR_MASK)    >>> MOVE_FR_BITS;
-  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-  const toObj = (move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS;
-  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const frCol = frObj & COLOR_MASK;
-
-  if ((move & MOVE_CASTLE_MASK) !== 0) {
-    // castling: lift the king and the rook, then put them back. done apart from the
-    // other moves because in FRC the squares can overlap, see makeCastle()
-
-    const side   = castleSide(to);
-    const rookFr = castleRookFr[side];
-    const rookTo = CASTLE_ROOK_TO[side];
-    const rookZ  = z[rookTo];
-    const list   = wbList[frCol >>> 3];
-
-    b[to]     = 0;
-    z[to]     = NO_Z;
-    b[rookTo] = 0;
-    z[rookTo] = NO_Z;
-
-    b[fr]     = frObj;
-    z[fr]     = node.frZ;
-    b[rookFr] = ROOK | frCol;
-    z[rookFr] = rookZ;
-
-    list[node.frZ] = fr;
-    list[rookZ]    = rookFr;
-
-    return;
-  }
-
-  b[fr] = frObj;
-  b[to] = toObj;
-
-  z[fr] = node.frZ;
-  z[to] = node.toZ;
-
-  wbList[frCol >>> 3][node.frZ] = fr;
-
-  // capture?
-
-  if (toObj !== 0) {
-
-    const toPiece = toObj & PIECE_MASK;
-    const toCol   = toObj & COLOR_MASK;
-
-    if (toCol === WHITE) {
-
-      wList[node.toZ] = to;
-
-      wCounts[toPiece]++;
-      wCount++;
-    }
-
-    else {
-
-      bList[node.toZ] = to;
-
-      bCounts[toPiece]++;
-      bCount++;
-    }
-
-  }
-
-  if ((move & MOVE_SPECIAL_MASK) !== 0) {
-    // ikky stuff
-
-    if ((frObj & COLOR_MASK) === WHITE) {
-
-      const ep = to + 12;
-
-      if (move & MOVE_EPTAKE_MASK) {
-
-        b[ep] = B_PAWN;
-        z[ep] = node.epZ;
-
-        bList[node.epZ] = ep;
-
-        bCounts[PAWN]++;
-        bCount++;
-
-      }
-
-      else if (move & MOVE_PROMOTE_MASK) {
-
-        const pro = ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 2;  //NBRQ
-
-        wCounts[PAWN]++;
-        wCounts[pro]--;
-
-      }
-
-    }
-
-    else {
-
-      const ep = to - 12;
-
-      if (move & MOVE_EPTAKE_MASK) {
-
-        b[ep] = W_PAWN;
-        z[ep] = node.epZ;
-
-        wList[node.epZ] = ep;
-
-        wCounts[PAWN]++;
-        wCount++;
-      }
-
-      else if (move & MOVE_PROMOTE_MASK) {
-
-        const pro = ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 2;  //NBRQ
-
-        bCounts[PAWN]++;
-        bCounts[pro]--;
-
-      }
-
-    }
-
-  }
-
-}
-
-//}}}
-//{{{  boardCheck (debug)
-
-function boardCheck (node, turn) {
-
-  const a1 = new Int32Array(NET_H1_SIZE);
-  const a2 = new Int32Array(NET_H1_SIZE);
-
-  if (node.accDirty !== 0)
-    netRefresh(node);
-
-  // hash
-
-  var loH = 0;
-  var hiH = 0;
-
-  if (turn) {
-    loH ^= loTurn;
-    hiH ^= hiTurn;
-  }
-
-  loH ^= loRights[bdRights];
-  hiH ^= hiRights[bdRights];
-
-  loH ^= loEP[bdEp];
-  hiH ^= hiEP[bdEp];
-
-  for (var sq=0; sq<144; sq++) {
-
-    var obj = bdB[sq];
-
-    if (obj === 0 || obj === EDGE)
-      continue;
-
-    var piece = obj & PIECE_MASK;
-    var col   = obj & COLOR_MASK;
-
-    loH ^= loObjPieces[(obj << 8) + sq];
-    hiH ^= hiObjPieces[(obj << 8) + sq];
-
-  }
-
-  if (loH !== loHash)
-    console.log('*************** LO',loH,loHash);
-
-  if (hiH !== hiHash)
-    console.log('*************** HI',hiH,hiHash);
-
-  // accumulators
-
-  a1.set(net_h1_b);
-  a2.set(net_h1_b);
-
-  for (let sq=0; sq < 64; sq++) {
-
-    const fr    = B88[sq];
-    const frObj = bdB[fr];
-
-    if (frObj === 0)
-      continue;
-
-    const off1 = IMAP[(frObj << 8) + fr];
-
-    for (let h=0; h < NET_H1_SIZE; h++) {
-      const idx1 = off1 + h;
-      a1[h] += net_h1_w_flat[idx1];
-      a2[h] += net_h2_w_flat[idx1];
-    }
-
-  }
-
-  for (let i=0; i < NET_H1_SIZE; i++) {
-    if (a1[i] !== net_acc[node.acc1 + i])
-      console.log('****** A1', i, a1[i], net_acc[node.acc1 + i]);
-    if (a2[i] !== net_acc[node.acc2 + i])
-      console.log('****** A2', i, a2[i], net_acc[node.acc2 + i]);
-  }
-
-}
-
-//}}}
-
-//{{{  initBoard
-
-function initBoard () {
-
-  //{{{  zob
-
-  loTurn = twisterRand();
-  hiTurn = twisterRand();
-
-  for (let i=0; i < 15 * 256; i++) {
-    loObjPieces[i] = twisterRand();
-    hiObjPieces[i] = twisterRand();
-  }
-
-  for (let i=0; i < 16; i++) {
-    loRights[i] = twisterRand();
-    hiRights[i] = twisterRand();
-  }
-
-  for (let i=0; i < 144; i++) {
-    loEP[i] = twisterRand();
-    hiEP[i] = twisterRand();
-  }
-
-  //}}}
-  //{{{  ADJACENT
-
-  ADJACENT[1]  = 1;
-  ADJACENT[11] = 1;
-  ADJACENT[12] = 1;
-  ADJACENT[13] = 1;
-
-  //}}}
-  //{{{  ALIGNED
-
-  for (var i=0; i < 144; i++) {
-    ALIGNED[i].fill(EDGE);
-    for (let j=0; j < 64; j++) {
-      ALIGNED[i][B88[j]] = 0;
-    }
-  }
-
-  for (let i=0; i < 64; i++) {
-
-    const to = B88[i];
-    const a  = ALIGNED[to];
-
-    let dir = 1;
-    let from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = -1;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = 12;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = -12;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = 13;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = -13;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = 11;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-    dir = -11;
-    from = to + dir;
-    while (a[from] !== EDGE) {
-      a[from] = dir;
-      from += dir;
-    }
-
-  }
-
-  //}}}
-
-}
-
-//}}}
-
-//}}}
-//{{{  nodes
-
-const nodes = Array(MAX_PLY);
-
-//{{{  nodeStruct
-
-function nodeStruct () {
-
-  this.ply             = 0;
-  this.childNode       = null;
-  this.parentNode      = null;
-  this.grandparentNode = null;
-
-  this.moves  = new Uint32Array(MAX_MOVES);
-  this.ranks  = new Uint32Array(MAX_MOVES);
-  this.moves2 = new Uint32Array(MAX_MOVES);
-  this.ranks2 = new Uint32Array(MAX_MOVES);
-  this.quiets = new Uint32Array(MAX_MOVES);  // quiet moves searched without a cutoff, see updateHistory()
-  this.takes  = new Uint32Array(MAX_MOVES);  // captures searched without a cutoff, see updateCaptHistory()
-
-  this.killer1     = 0;
-  this.killer2     = 0;
-  this.mateKiller  = 0;
-  this.stage       = 0;
-  this.numMoves    = 0;
-  this.numMoves2   = 0;
-  this.numQuiets   = 0;
-  this.numTakes    = 0;
-  this.prevBase    = CONT_NONE;  // row of contHistory for the move that led to this node, set by the parent
-  this.next        = 0;
-  this.hashMove    = 0;
-  this.hashEval    = 0;
-  this.hashScore   = 0;  // these three are only valid when hashMove is set
-  this.hashDepth   = 0;
-  this.hashType    = 0;
-  this.hashPv      = 0;  // TT_PV if the hash entry was stored on a PV, else 0. always set by ttGet()
-  this.excluded    = 0;  // the move a singular search leaves out, see search()
-  this.base        = 0;
-  this.inCheck     = 0;
-  this.ev          = 0;
-
-  this.rights = 0;
-  this.ep     = 0;
-  this.repLo  = 0;
-  this.repHi  = 0;
-  this.loHash = 0;
-  this.hiHash = 0;
-  this.corr0  = 0;  // corrKeys
-  this.corr1  = 0;
-  this.corr2  = 0;
-
-  this.acc1     = 0;  // offsets of this node's accumulators in net_acc, see initNodes() and the net fold
-  this.acc2     = 0;
-  this.accDirty = 0;
-  this.ueType   = 0;
-  this.ueArgs0  = 0;
-  this.ueArgs1  = 0;
-  this.ueArgs2  = 0;
-  this.ueArgs3  = 0;
-  this.ueArgs4  = 0;
-  this.ueArgs5  = 0;
-
-  this.toZ = 0;
-  this.frZ = 0;
-  this.epZ = 0;
-
-  this.pv    = new Uint32Array(MAX_MOVES);
-  this.pvLen = 0;
-
-}
-
-//}}}
-//{{{  initNode
-
-function initNode (node) {
-
-  node.killer1    = 0;
-  node.killer2    = 0;
-  node.mateKiller = 0;
-  node.numMoves   = 0;
-  node.next       = 0;
-  node.hashMove   = 0;
-  node.base       = 0;
-  node.inCheck    = 0;
-
-  node.toZ = 0;
-  node.frZ = 0;
-  node.epZ = 0;
-
-}
-
-//}}}
-//{{{  cache
-
-function cache (node) {
-
-  node.rights = bdRights;
-  node.ep     = bdEp;
-  node.repLo  = repLo;
-  node.repHi  = repHi;
-  node.loHash = loHash;
-  node.hiHash = hiHash;
-  node.corr0  = corrKeys[0];
-  node.corr1  = corrKeys[1];
-  node.corr2  = corrKeys[2];
-
-}
-
-//}}}
-//{{{  uncacheA
-
-function uncacheA (node) {
-
-  bdRights = node.rights;
-  bdEp     = node.ep;
-  repLo    = node.repLo;
-  repHi    = node.repHi;
-  loHash   = node.loHash;
-  hiHash   = node.hiHash;
-
-  corrKeys[0] = node.corr0;
-  corrKeys[1] = node.corr1;
-  corrKeys[2] = node.corr2;
-
-}
-
-//}}}
-
-let rootNode = null;
-
-//{{{  initNodes
-
-function initNodes () {
-
-  for (let i=0; i < nodes.length; i++) {
-    nodes[i] = new nodeStruct();
-    seal(nodes[i]);
-    nodes[i].ply  = i;
-    nodes[i].acc1 = i * 2 * NET_H1_SIZE;
-    nodes[i].acc2 = i * 2 * NET_H1_SIZE + NET_H1_SIZE;
-  }
-
-  for (let i=0; i < nodes.length-1; i++)
-    nodes[i].childNode = nodes[i+1];
-
-  for (let i=1; i < nodes.length; i++)
-    nodes[i].parentNode = nodes[i-1];
-
-  for (let i=2; i < nodes.length; i++)
-    nodes[i].grandparentNode = nodes[i-2];
-
-  rootNode = nodes[0];
-
-}
-
-//}}}
 //}}}
 //{{{  tt
 //
 // The hash table is a flat Int32Array of buckets. A bucket is TT_SLOTS entries and an
 // entry is TT_WIDTH words (16 bytes), so a bucket is the size of a cache line.
 //
-//   word 0  the high word of the hash (the low word picks the bucket)
+//   word 0  the high word of the hash key (the low word picks the bucket)
 //   word 1  move
 //   word 2  score << 16 | eval, both int16
 //   word 3  age << 16 | type << 8 | depth, 0 when the entry is empty
 //
 // Age is the number of the search that last used the entry, see ttNewSearch().
+// ttGet() only finds the entry: the search reads the words it wants.
 //
 
 const TT_WIDTH  = 4;                    // words in an entry
@@ -2404,18 +1494,30 @@ function ttNewSearch () {
 }
 
 //}}}
-//{{{  ttSlot
+//{{{  ttGet
 //
-// The entry for the current position, -1 if there is none.
+// Where the entry for the position at base is in tt[], -1 if there is none.
+// An entry that is found becomes this search's.
 //
 
-function ttSlot () {
+function ttGet (base) {
 
-  const base = (loHash & ttMask) << TT_SHIFT;
+  const hi = pos[base + P_KEY + 1];
+  const b  = (pos[base + P_KEY] & ttMask) << TT_SHIFT;
 
-  for (let i=base; i < base + TT_BUCKET; i += TT_WIDTH) {
-    if (tt[i] === hiHash && tt[i+3] !== 0)
+  for (let i=b; i < b + TT_BUCKET; i += TT_WIDTH) {
+
+    const info = tt[i+3];
+
+    if (tt[i] === hi && info !== 0) {
+
+      if ((info >>> 16) !== ttAge)
+        tt[i+3] = (ttAge << 16) | (info & 0xFFFF);
+
       return i;
+
+    }
+
   }
 
   return -1;
@@ -2423,11 +1525,33 @@ function ttSlot () {
 }
 
 //}}}
+//{{{  ttScore
+//
+// The score of the entry at slot, as seen from a node at ply: a mate score is
+// kept as the distance from the node that stored it.
+//
+
+function ttScore (slot, ply) {
+
+  const score = tt[slot+2] >> 16;
+
+  if (score <= -MINMATE && score >= -MATE)
+    return score + ply;
+
+  if (score >= MINMATE && score <= MATE)
+    return score - ply;
+
+  return score;
+
+}
+
+//}}}
 //{{{  ttPut
 
-function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
+function ttPut (base, type, depth, score, move, ply, ev) {
 
-  const base = (loHash & ttMask) << TT_SHIFT;
+  const hi = pos[base + P_KEY + 1];
+  const b  = (pos[base + P_KEY] & ttMask) << TT_SHIFT;
 
   //
   // Use the entry for this position if there is one. If not, replace the entry
@@ -2435,15 +1559,15 @@ function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
   // since an entry was last used counts as 8 plies.
   //
 
-  let slot  = base;
+  let slot  = b;
   let same  = 0;
   let worst = INF;
 
-  for (let i=base; i < base + TT_BUCKET; i += TT_WIDTH) {
+  for (let i=b; i < b + TT_BUCKET; i += TT_WIDTH) {
 
     const info = tt[i+3];
 
-    if (info !== 0 && tt[i] === hiHash) {
+    if (info !== 0 && tt[i] === hi) {
       slot = i;
       same = 1;
       break;
@@ -2474,9 +1598,9 @@ function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
   // keep the move of the same position if there is no new one
 
   if (same === 0 || move !== 0)
-    tt[slot+1] = move & MOVE_CLEAN_MASK;
+    tt[slot+1] = move;
 
-  tt[slot]   = hiHash;
+  tt[slot]   = hi;
   tt[slot+2] = (score << 16) | (ev & 0xFFFF);
   tt[slot+3] = (ttAge << 16) | (type << 8) | depth;
 
@@ -2491,71 +1615,6 @@ function ttPut (type, depth, score, move, ply, alpha, beta, ev) {
 //
 
 function ttPrefetch (i) {
-}
-
-//}}}
-//{{{  ttGet
-
-function ttGet (node, depth, alpha, beta) {
-
-  node.hashMove = 0;
-  node.hashEval = INF;
-  node.hashPv   = 0;
-
-  const slot = ttSlot();
-
-  if (slot < 0)
-    return TTSCORE_UNKNOWN;
-
-  const move = tt[slot+1];
-  const data = tt[slot+2];
-  const info = tt[slot+3];
-
-  // the entry is still useful so make it this search's
-
-  if ((info >>> 16) !== ttAge)
-    tt[slot+3] = (ttAge << 16) | (info & 0xFFFF);
-
-  //
-  // Set the hash move before the depth check
-  // so that iterative deepening works.
-  //
-
-  if (ttValidate(move) !== 0)
-    node.hashMove = move;
-
-  node.hashEval = (data << 16) >> 16;
-
-  const type = (info >>> 8) & 3;
-
-  node.hashPv = (info >>> 8) & TT_PV;
-
-  var score = data >> 16;
-
-  if (score <= -MINMATE && score >= -MATE)
-    score += node.ply;
-
-  else if (score >= MINMATE && score <= MATE)
-    score -= node.ply;
-
-  node.hashScore = score;
-  node.hashDepth = info & 0xFF;
-  node.hashType  = type;
-
-  if ((info & 0xFF) < depth)
-    return TTSCORE_UNKNOWN;
-
-  if (type === TT_EXACT)
-    return score;
-
-  if (type === TT_ALPHA && score <= alpha)
-    return score;
-
-  if (type === TT_BETA && score >= beta)
-    return score;
-
-  return TTSCORE_UNKNOWN;
-
 }
 
 //}}}
@@ -2592,29 +1651,6 @@ function ttHashFull () {
 }
 
 //}}}
-//{{{  ttValidate
-
-function ttValidate (move) {
-
-  const b = bdB;
-
-  const fr    = (move & MOVE_FR_MASK   ) >>> MOVE_FR_BITS;
-  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-
-  if (b[fr] !== frObj)
-    return 0;
-
-  const to    = (move & MOVE_TO_MASK   ) >>> MOVE_TO_BITS;
-  const toObj = (move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS;
-
-  if (b[to] !== toObj && (move & MOVE_CASTLE_MASK) === 0)  // in FRC the king can castle onto its rook, or not move
-    return 0;
-
-  return 1;
-
-}
-
-//}}}
 //{{{  newGame
 
 function newGame() {
@@ -2623,11 +1659,12 @@ function newGame() {
     ttResize(ttDefault);
 
   ttInit();
-  objHistory.fill(0);
-  contHistory.fill(0);
-  captHistory.fill(0);
+  quietHist.fill(0);
+  captHist.fill(0);
+  contHist.fill(0);
   corrHist.fill(0);
   contCorr.fill(0);
+  killers.fill(0);
 
 }
 
@@ -2636,6 +1673,753 @@ function newGame() {
 //}}}
 //{{{  moves
 
+//{{{  pieceType
+//
+// The type of the piece on sq. An empty square gives PAWN, so test the
+// occupancy first where that matters.
+//
+
+function pieceType (base, sq) {
+
+  const i = base + P_PIECE + (sq >>> 5);
+  const s = sq & 31;
+
+  return ((pos[i+2] >>> s) & 1) + (((pos[i+4] >>> s) & 1) << 1) + ((pos[i+6] >>> s) & 1) * 3 + (((pos[i+8] >>> s) & 1) << 2) + ((pos[i+10] >>> s) & 1) * 5;
+
+}
+
+//}}}
+//{{{  addCaptures
+//
+// Adds the captures by the piece of the given type on from of what is on each
+// square of the target set. Returns the next free slot. Squares are taken
+// lowest first, here and everywhere else, so that a C build with 64-bit boards
+// makes the same list.
+//
+
+function addCaptures (base, m, from, type, tLo, tHi) {
+
+  const mv = from | (type << M_TYPE) | M_CAPTURE;
+
+  while ((tLo | tHi) !== 0) {
+
+    let to = 0;
+
+    if (tLo !== 0) {
+      to   = 31 - Math.clz32(tLo & -tLo);
+      tLo &= tLo - 1;
+    }
+
+    else {
+      to   = 63 - Math.clz32(tHi & -tHi);
+      tHi &= tHi - 1;
+    }
+
+    moves[m++] = mv | (to << M_TO) | (pieceType(base, to) << M_VICTIM);
+
+  }
+
+  return m;
+
+}
+
+//}}}
+//{{{  addQuiets
+//
+// Adds the moves of the piece of the given type on from to each (empty) square
+// of the target set.
+//
+
+function addQuiets (m, from, type, tLo, tHi) {
+
+  const mv = from | (type << M_TYPE);
+
+  while ((tLo | tHi) !== 0) {
+
+    let to = 0;
+
+    if (tLo !== 0) {
+      to   = 31 - Math.clz32(tLo & -tLo);
+      tLo &= tLo - 1;
+    }
+
+    else {
+      to   = 63 - Math.clz32(tHi & -tHi);
+      tHi &= tHi - 1;
+    }
+
+    moves[m++] = mv | (to << M_TO);
+
+  }
+
+  return m;
+
+}
+
+//}}}
+//{{{  addPawnMoves
+//
+// Adds the pawn moves that arrive on each square of the target set, each from
+// the square delta below it. A move to the first or last rank is four promotions.
+//
+
+function addPawnMoves (base, m, tLo, tHi, delta, flags) {
+
+  while ((tLo | tHi) !== 0) {
+
+    let to = 0;
+
+    if (tLo !== 0) {
+      to   = 31 - Math.clz32(tLo & -tLo);
+      tLo &= tLo - 1;
+    }
+
+    else {
+      to   = 63 - Math.clz32(tHi & -tHi);
+      tHi &= tHi - 1;
+    }
+
+    let mv = (to - delta) | (to << M_TO) | flags;
+
+    if ((flags & M_CAPTURE) !== 0)
+      mv |= pieceType(base, to) << M_VICTIM;
+
+    if (((to + 8) & 63) < 16) {
+      moves[m++] = mv | (QUEEN  << M_PROMO);
+      moves[m++] = mv | (ROOK   << M_PROMO);
+      moves[m++] = mv | (BISHOP << M_PROMO);
+      moves[m++] = mv | (KNIGHT << M_PROMO);
+    }
+
+    else
+      moves[m++] = mv;
+
+  }
+
+  return m;
+
+}
+
+//}}}
+//{{{  genPawns
+//
+// Pushes and captures (not en passant) of the given pawns of colour us that
+// land on the squares of the mask. A push to the last rank is a promotion, so
+// it is noisy.
+//
+
+const RANK_1 = 0x000000FF;   // in the low word
+const RANK_8 = ~0x00FFFFFF;  // in the high word
+
+function genPawns (base, m, us, pLo, pHi, maskLo, maskHi, kind) {
+
+  const them    = us ^ 1;
+  const emptyLo = ~(pos[base + P_OCC]     | pos[base + P_OCC + 2]);
+  const emptyHi = ~(pos[base + P_OCC + 1] | pos[base + P_OCC + 3]);
+
+  const nm = ((kind & NOISY) !== 0) ? -1 : 0;
+  const qm = ((kind & QUIET) !== 0) ? -1 : 0;
+
+  const capLo = pos[base + P_OCC + (them << 1)]     & maskLo & nm;
+  const capHi = pos[base + P_OCC + (them << 1) + 1] & maskHi & nm;
+
+  const aLo = pLo & NOT_A;
+  const aHi = pHi & NOT_A;
+  const hLo = pLo & NOT_H;
+  const hHi = pHi & NOT_H;
+
+  if (us === WHITE) {
+
+    const s1Lo = (pLo << 8) & emptyLo;
+    const s1Hi = ((pHi << 8) | (pLo >>> 24)) & emptyHi;
+    const s2Lo = ((s1Lo & 0x00FF0000) << 8) & emptyLo;
+
+    m = addPawnMoves(base, m, s1Lo & maskLo & qm, s1Hi & maskHi & ((qm & ~RANK_8) | (nm & RANK_8)), 8, 0);
+    m = addPawnMoves(base, m, s2Lo & maskLo & qm, 0, 16, M_DOUBLE);
+    m = addPawnMoves(base, m, (aLo << 7) & capLo, ((aHi << 7) | (aLo >>> 25)) & capHi, 7, M_CAPTURE);
+    m = addPawnMoves(base, m, (hLo << 9) & capLo, ((hHi << 9) | (hLo >>> 23)) & capHi, 9, M_CAPTURE);
+
+  }
+
+  else {
+
+    const s1Lo = ((pLo >>> 8) | (pHi << 24)) & emptyLo;
+    const s1Hi = (pHi >>> 8) & emptyHi;
+    const s2Hi = ((s1Hi & 0x0000FF00) >>> 8) & emptyHi;
+
+    m = addPawnMoves(base, m, s1Lo & maskLo & ((qm & ~RANK_1) | (nm & RANK_1)), s1Hi & maskHi & qm, -8, 0);
+    m = addPawnMoves(base, m, 0, s2Hi & maskHi & qm, -16, M_DOUBLE);
+    m = addPawnMoves(base, m, ((hLo >>> 7) | (hHi << 25)) & capLo, (hHi >>> 7) & capHi, -7, M_CAPTURE);
+    m = addPawnMoves(base, m, ((aLo >>> 9) | (aHi << 23)) & capLo, (aHi >>> 9) & capHi, -9, M_CAPTURE);
+
+  }
+
+  return m;
+
+}
+
+//}}}
+//{{{  isAttacked
+//
+// Is sq attacked by a piece of colour by?
+//
+
+function isAttacked (base, sq, by) {
+
+  const byLo = pos[base + P_OCC + (by << 1)];
+  const byHi = pos[base + P_OCC + (by << 1) + 1];
+
+  const s = sq << 1;
+  const p = (((by ^ 1) << 6) | sq) << 1;
+
+  if (((PAWN_ATT[p] & pos[base + P_PIECE] & byLo) | (PAWN_ATT[p+1] & pos[base + P_PIECE + 1] & byHi)) !== 0)
+    return 1;
+
+  if (((KNIGHT_ATT[s] & pos[base + P_PIECE + 2] & byLo) | (KNIGHT_ATT[s+1] & pos[base + P_PIECE + 3] & byHi)) !== 0)
+    return 1;
+
+  if (((KING_ATT[s] & pos[base + P_PIECE + 10] & byLo) | (KING_ATT[s+1] & pos[base + P_PIECE + 11] & byHi)) !== 0)
+    return 1;
+
+  const occLo = pos[base + P_OCC]     | pos[base + P_OCC + 2];
+  const occHi = pos[base + P_OCC + 1] | pos[base + P_OCC + 3];
+
+  const qLo = pos[base + P_PIECE + 8] & byLo;
+  const qHi = pos[base + P_PIECE + 9] & byHi;
+
+  const bi = bishopIdx(sq, occLo, occHi);
+
+  if (((SLIDE_ATT[bi] & ((pos[base + P_PIECE + 4] & byLo) | qLo)) | (SLIDE_ATT[bi+1] & ((pos[base + P_PIECE + 5] & byHi) | qHi))) !== 0)
+    return 1;
+
+  const ri = rookIdx(sq, occLo, occHi);
+
+  if (((SLIDE_ATT[ri] & ((pos[base + P_PIECE + 6] & byLo) | qLo)) | (SLIDE_ATT[ri+1] & ((pos[base + P_PIECE + 7] & byHi) | qHi))) !== 0)
+    return 1;
+
+  return 0;
+
+}
+
+//}}}
+//{{{  genPrep
+//
+// Works out what the generator needs to make only legal moves from the position
+// at base, into the G_SIZE words of ginfo[] at g. Call it once for a position,
+// before genMoves(). It also says whether the side to move is in check.
+//
+
+function genPrep (base, g) {
+
+  const us   = pos[base + P_TURN];
+  const them = us ^ 1;
+
+  const usLo   = pos[base + P_OCC + (us << 1)];
+  const usHi   = pos[base + P_OCC + (us << 1) + 1];
+  const themLo = pos[base + P_OCC + (them << 1)];
+  const themHi = pos[base + P_OCC + (them << 1) + 1];
+  const occLo  = usLo | themLo;
+  const occHi  = usHi | themHi;
+
+  const pLo = pos[base + P_PIECE]     & themLo;  // their pieces by type
+  const pHi = pos[base + P_PIECE + 1] & themHi;
+  const nLo = pos[base + P_PIECE + 2] & themLo;
+  const nHi = pos[base + P_PIECE + 3] & themHi;
+  const qLo = pos[base + P_PIECE + 8] & themLo;
+  const qHi = pos[base + P_PIECE + 9] & themHi;
+
+  const diagLo = (pos[base + P_PIECE + 4] & themLo) | qLo;  // their bishops and queens
+  const diagHi = (pos[base + P_PIECE + 5] & themHi) | qHi;
+  const orthLo = (pos[base + P_PIECE + 6] & themLo) | qLo;  // their rooks and queens
+  const orthHi = (pos[base + P_PIECE + 7] & themHi) | qHi;
+
+  const ukLo = pos[base + P_PIECE + 10] & usLo;
+  const ukHi = pos[base + P_PIECE + 11] & usHi;
+  const ksq  = (ukLo !== 0) ? 31 - Math.clz32(ukLo) : 63 - Math.clz32(ukHi);
+  const ks   = ksq << 1;
+
+  let xLo = 0;
+  let xHi = 0;
+  let sq  = 0;
+
+  //{{{  danger: the squares they attack, with our king lifted off the board
+
+  const oLo = occLo ^ ukLo;
+  const oHi = occHi ^ ukHi;
+
+  let dLo = 0;
+  let dHi = 0;
+
+  if (them === WHITE) {
+    dLo = ((pLo & NOT_A) << 7) | ((pLo & NOT_H) << 9);
+    dHi = ((pHi & NOT_A) << 7) | ((pLo & NOT_A) >>> 25) | ((pHi & NOT_H) << 9) | ((pLo & NOT_H) >>> 23);
+  }
+
+  else {
+    dLo = ((pLo & NOT_H) >>> 7) | ((pHi & NOT_H) << 25) | ((pLo & NOT_A) >>> 9) | ((pHi & NOT_A) << 23);
+    dHi = ((pHi & NOT_H) >>> 7) | ((pHi & NOT_A) >>> 9);
+  }
+
+  xLo = nLo;
+  xHi = nHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    if (xLo !== 0) {
+      sq   = 31 - Math.clz32(xLo & -xLo);
+      xLo &= xLo - 1;
+    }
+    else {
+      sq   = 63 - Math.clz32(xHi & -xHi);
+      xHi &= xHi - 1;
+    }
+
+    dLo |= KNIGHT_ATT[sq << 1];
+    dHi |= KNIGHT_ATT[(sq << 1) + 1];
+
+  }
+
+  xLo = pos[base + P_PIECE + 10] & themLo;
+  xHi = pos[base + P_PIECE + 11] & themHi;
+  sq  = (xLo !== 0) ? 31 - Math.clz32(xLo) : 63 - Math.clz32(xHi);
+
+  dLo |= KING_ATT[sq << 1];
+  dHi |= KING_ATT[(sq << 1) + 1];
+
+  xLo = diagLo;
+  xHi = diagHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    if (xLo !== 0) {
+      sq   = 31 - Math.clz32(xLo & -xLo);
+      xLo &= xLo - 1;
+    }
+    else {
+      sq   = 63 - Math.clz32(xHi & -xHi);
+      xHi &= xHi - 1;
+    }
+
+    const i = bishopIdx(sq, oLo, oHi);
+
+    dLo |= SLIDE_ATT[i];
+    dHi |= SLIDE_ATT[i+1];
+
+  }
+
+  xLo = orthLo;
+  xHi = orthHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    if (xLo !== 0) {
+      sq   = 31 - Math.clz32(xLo & -xLo);
+      xLo &= xLo - 1;
+    }
+    else {
+      sq   = 63 - Math.clz32(xHi & -xHi);
+      xHi &= xHi - 1;
+    }
+
+    const i = rookIdx(sq, oLo, oHi);
+
+    dLo |= SLIDE_ATT[i];
+    dHi |= SLIDE_ATT[i+1];
+
+  }
+
+  //}}}
+  //{{{  check: the squares a move must go to (take the checker or block it)
+
+  let tgtLo  = -1;
+  let tgtHi  = -1;
+  let checks = 0;
+
+  if (((dLo & ukLo) | (dHi & ukHi)) !== 0) {
+
+    const bi = bishopIdx(ksq, occLo, occHi);
+    const ri = rookIdx(ksq, occLo, occHi);
+    const pi = ((us << 6) | ksq) << 1;
+
+    const cLo = (PAWN_ATT[pi]   & pLo) | (KNIGHT_ATT[ks]   & nLo) | (SLIDE_ATT[bi]   & diagLo) | (SLIDE_ATT[ri]   & orthLo);
+    const cHi = (PAWN_ATT[pi+1] & pHi) | (KNIGHT_ATT[ks+1] & nHi) | (SLIDE_ATT[bi+1] & diagHi) | (SLIDE_ATT[ri+1] & orthHi);
+
+    // two checkers: only the king can move
+
+    if ((cLo !== 0 && cHi !== 0) || (cLo & (cLo - 1)) !== 0 || (cHi & (cHi - 1)) !== 0) {
+      tgtLo  = 0;
+      tgtHi  = 0;
+      checks = 2;
+    }
+
+    else {
+
+      const csq = (cLo !== 0) ? 31 - Math.clz32(cLo) : 63 - Math.clz32(cHi);
+      const i   = ((ksq << 6) | csq) << 1;
+
+      tgtLo  = BETWEEN[i]   | cLo;
+      tgtHi  = BETWEEN[i+1] | cHi;
+      checks = 1;
+
+    }
+
+  }
+
+  //}}}
+  //{{{  pins: our pieces that stand alone between our king and one of their sliders
+
+  let pinLo = 0;
+  let pinHi = 0;
+
+  xLo = (BISHOP_RAYS[ks]   & diagLo) | (ROOK_RAYS[ks]   & orthLo);
+  xHi = (BISHOP_RAYS[ks+1] & diagHi) | (ROOK_RAYS[ks+1] & orthHi);
+
+  while ((xLo | xHi) !== 0) {
+
+    if (xLo !== 0) {
+      sq   = 31 - Math.clz32(xLo & -xLo);
+      xLo &= xLo - 1;
+    }
+    else {
+      sq   = 63 - Math.clz32(xHi & -xHi);
+      xHi &= xHi - 1;
+    }
+
+    const i   = ((ksq << 6) | sq) << 1;
+    const wLo = BETWEEN[i]   & occLo;
+    const wHi = BETWEEN[i+1] & occHi;
+
+    // exactly one piece between (one of theirs does no harm: only our pieces are looked up)
+
+    if ((wLo | wHi) !== 0 && (wLo === 0 || wHi === 0) && (wLo & (wLo - 1)) === 0 && (wHi & (wHi - 1)) === 0) {
+      pinLo |= wLo;
+      pinHi |= wHi;
+    }
+
+  }
+
+  //}}}
+
+  ginfo[g + G_DANGER]     = dLo;
+  ginfo[g + G_DANGER + 1] = dHi;
+  ginfo[g + G_TARGET]     = tgtLo;
+  ginfo[g + G_TARGET + 1] = tgtHi;
+  ginfo[g + G_PINNED]     = pinLo;
+  ginfo[g + G_PINNED + 1] = pinHi;
+  ginfo[g + G_KING]       = ksq;
+  ginfo[g + G_CHECKS]     = checks;
+
+}
+
+//}}}
+//{{{  genMoves
+//
+// Writes the legal moves of the given kind (NOISY, QUIET or both) of the
+// position at base to moves[] from slot m and returns the slot after the last.
+// g is where genPrep() put its results for the position.
+//
+
+function genMoves (base, g, m, kind) {
+
+  const us   = pos[base + P_TURN];
+  const them = us ^ 1;
+
+  const usLo   = pos[base + P_OCC + (us << 1)];
+  const usHi   = pos[base + P_OCC + (us << 1) + 1];
+  const themLo = pos[base + P_OCC + (them << 1)];
+  const themHi = pos[base + P_OCC + (them << 1) + 1];
+  const occLo  = usLo | themLo;
+  const occHi  = usHi | themHi;
+
+  const dLo   = ginfo[g + G_DANGER];
+  const dHi   = ginfo[g + G_DANGER + 1];
+  const tgtLo = ginfo[g + G_TARGET];
+  const tgtHi = ginfo[g + G_TARGET + 1];
+  const pinLo = ginfo[g + G_PINNED];
+  const pinHi = ginfo[g + G_PINNED + 1];
+  const ksq   = ginfo[g + G_KING];
+  const ks    = ksq << 1;
+
+  const nm = ((kind & NOISY) !== 0) ? -1 : 0;
+  const qm = ((kind & QUIET) !== 0) ? -1 : 0;
+
+  let xLo = 0;
+  let xHi = 0;
+  let sq  = 0;
+
+  //{{{  king
+
+  xLo = KING_ATT[ks]   & ~dLo;
+  xHi = KING_ATT[ks+1] & ~dHi;
+
+  m = addCaptures(base, m, ksq, KING, xLo & themLo & nm, xHi & themHi & nm);
+  m = addQuiets(m, ksq, KING, xLo & ~occLo & qm, xHi & ~occHi & qm);
+
+  if (ginfo[g + G_CHECKS] > 1)
+    return m;
+
+  //}}}
+
+  const capLo = themLo & tgtLo & nm;  // where a piece other than the king may capture
+  const capHi = themHi & tgtHi & nm;
+  const quiLo = ~occLo & tgtLo & qm;  // and where it may go without capturing
+  const quiHi = ~occHi & tgtHi & qm;
+
+  //{{{  knights (a pinned knight cannot move)
+
+  xLo = pos[base + P_PIECE + 2] & usLo & ~pinLo;
+  xHi = pos[base + P_PIECE + 3] & usHi & ~pinHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    if (xLo !== 0) {
+      sq   = 31 - Math.clz32(xLo & -xLo);
+      xLo &= xLo - 1;
+    }
+    else {
+      sq   = 63 - Math.clz32(xHi & -xHi);
+      xHi &= xHi - 1;
+    }
+
+    const aLo = KNIGHT_ATT[sq << 1];
+    const aHi = KNIGHT_ATT[(sq << 1) + 1];
+
+    m = addCaptures(base, m, sq, KNIGHT, aLo & capLo, aHi & capHi);
+    m = addQuiets(m, sq, KNIGHT, aLo & quiLo, aHi & quiHi);
+
+  }
+
+  //}}}
+  //{{{  bishops
+
+  xLo = pos[base + P_PIECE + 4] & usLo;
+  xHi = pos[base + P_PIECE + 5] & usHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    let pinned = 0;
+
+    if (xLo !== 0) {
+      const b = xLo & -xLo;
+      sq      = 31 - Math.clz32(b);
+      xLo    ^= b;
+      pinned  = pinLo & b;
+    }
+    else {
+      const b = xHi & -xHi;
+      sq      = 63 - Math.clz32(b);
+      xHi    ^= b;
+      pinned  = pinHi & b;
+    }
+
+    const i = bishopIdx(sq, occLo, occHi);
+
+    let aLo = SLIDE_ATT[i];
+    let aHi = SLIDE_ATT[i+1];
+
+    if (pinned !== 0) {
+      const l = ((ksq << 6) | sq) << 1;
+      aLo &= LINE[l];
+      aHi &= LINE[l+1];
+    }
+
+    m = addCaptures(base, m, sq, BISHOP, aLo & capLo, aHi & capHi);
+    m = addQuiets(m, sq, BISHOP, aLo & quiLo, aHi & quiHi);
+
+  }
+
+  //}}}
+  //{{{  rooks
+
+  xLo = pos[base + P_PIECE + 6] & usLo;
+  xHi = pos[base + P_PIECE + 7] & usHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    let pinned = 0;
+
+    if (xLo !== 0) {
+      const b = xLo & -xLo;
+      sq      = 31 - Math.clz32(b);
+      xLo    ^= b;
+      pinned  = pinLo & b;
+    }
+    else {
+      const b = xHi & -xHi;
+      sq      = 63 - Math.clz32(b);
+      xHi    ^= b;
+      pinned  = pinHi & b;
+    }
+
+    const i = rookIdx(sq, occLo, occHi);
+
+    let aLo = SLIDE_ATT[i];
+    let aHi = SLIDE_ATT[i+1];
+
+    if (pinned !== 0) {
+      const l = ((ksq << 6) | sq) << 1;
+      aLo &= LINE[l];
+      aHi &= LINE[l+1];
+    }
+
+    m = addCaptures(base, m, sq, ROOK, aLo & capLo, aHi & capHi);
+    m = addQuiets(m, sq, ROOK, aLo & quiLo, aHi & quiHi);
+
+  }
+
+  //}}}
+  //{{{  queens
+
+  xLo = pos[base + P_PIECE + 8] & usLo;
+  xHi = pos[base + P_PIECE + 9] & usHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    let pinned = 0;
+
+    if (xLo !== 0) {
+      const b = xLo & -xLo;
+      sq      = 31 - Math.clz32(b);
+      xLo    ^= b;
+      pinned  = pinLo & b;
+    }
+    else {
+      const b = xHi & -xHi;
+      sq      = 63 - Math.clz32(b);
+      xHi    ^= b;
+      pinned  = pinHi & b;
+    }
+
+    const i = bishopIdx(sq, occLo, occHi);
+    const j = rookIdx(sq, occLo, occHi);
+
+    let aLo = SLIDE_ATT[i]   | SLIDE_ATT[j];
+    let aHi = SLIDE_ATT[i+1] | SLIDE_ATT[j+1];
+
+    if (pinned !== 0) {
+      const l = ((ksq << 6) | sq) << 1;
+      aLo &= LINE[l];
+      aHi &= LINE[l+1];
+    }
+
+    m = addCaptures(base, m, sq, QUEEN, aLo & capLo, aHi & capHi);
+    m = addQuiets(m, sq, QUEEN, aLo & quiLo, aHi & quiHi);
+
+  }
+
+  //}}}
+  //{{{  pawns
+
+  const pLo = pos[base + P_PIECE]     & usLo;
+  const pHi = pos[base + P_PIECE + 1] & usHi;
+
+  m = genPawns(base, m, us, pLo & ~pinLo, pHi & ~pinHi, tgtLo, tgtHi, kind);
+
+  // a pinned pawn, one at a time, kept to the line of its pin
+
+  xLo = pLo & pinLo;
+  xHi = pHi & pinHi;
+
+  while ((xLo | xHi) !== 0) {
+
+    let bitLo = 0;
+    let bitHi = 0;
+
+    if (xLo !== 0) {
+      bitLo = xLo & -xLo;
+      sq    = 31 - Math.clz32(bitLo);
+      xLo  ^= bitLo;
+    }
+    else {
+      bitHi = xHi & -xHi;
+      sq    = 63 - Math.clz32(bitHi);
+      xHi  ^= bitHi;
+    }
+
+    const l = ((ksq << 6) | sq) << 1;
+
+    m = genPawns(base, m, us, bitLo, bitHi, tgtLo & LINE[l], tgtHi & LINE[l+1], kind);
+
+  }
+
+  //}}}
+  //{{{  en passant
+
+  const ep = pos[base + P_EP];
+
+  if (ep !== 0 && nm !== 0) {
+
+    const capSq = (us === WHITE) ? ep - 8 : ep + 8;
+    const e     = ((them << 6) | ep) << 1;
+
+    // in check it must take the checker (the target set then holds the checker and the squares between)
+
+    if ((((capSq < 32) ? tgtLo : tgtHi) & (1 << (capSq & 31))) !== 0) {
+
+      const diagLo = (pos[base + P_PIECE + 4] | pos[base + P_PIECE + 8]) & themLo;
+      const diagHi = (pos[base + P_PIECE + 5] | pos[base + P_PIECE + 9]) & themHi;
+      const orthLo = (pos[base + P_PIECE + 6] | pos[base + P_PIECE + 8]) & themLo;
+      const orthHi = (pos[base + P_PIECE + 7] | pos[base + P_PIECE + 9]) & themHi;
+
+      xLo = PAWN_ATT[e]   & pLo;
+      xHi = PAWN_ATT[e+1] & pHi;
+
+      while ((xLo | xHi) !== 0) {
+
+        if (xLo !== 0) {
+          sq   = 31 - Math.clz32(xLo & -xLo);
+          xLo &= xLo - 1;
+        }
+        else {
+          sq   = 63 - Math.clz32(xHi & -xHi);
+          xHi &= xHi - 1;
+        }
+
+        // the board after the capture: two pawns gone from a rank, one on the ep square. no slider may see the king
+
+        let aLo = occLo;
+        let aHi = occHi;
+
+        if (us === WHITE)
+          aHi = (aHi ^ (1 << (sq & 31)) ^ (1 << (capSq & 31))) | (1 << (ep & 31));
+        else
+          aLo = (aLo ^ (1 << sq) ^ (1 << capSq)) | (1 << ep);
+
+        const i = bishopIdx(ksq, aLo, aHi);
+        const j = rookIdx(ksq, aLo, aHi);
+
+        if (((SLIDE_ATT[i] & diagLo) | (SLIDE_ATT[i+1] & diagHi) | (SLIDE_ATT[j] & orthLo) | (SLIDE_ATT[j+1] & orthHi)) === 0)
+          moves[m++] = sq | (ep << M_TO) | M_CAPTURE | M_EP;
+
+      }
+    }
+  }
+
+  //}}}
+  //{{{  castling
+
+  const rights = pos[base + P_RIGHTS] & (3 << (us << 1));
+
+  if (rights !== 0 && qm !== 0 && ginfo[g + G_CHECKS] === 0) {
+
+    const occW  = (us === WHITE) ? occLo : occHi;   // the back rank's word
+    const dW    = (us === WHITE) ? dLo   : dHi;
+    const orthW = (pos[base + P_PIECE + 6 + us] | pos[base + P_PIECE + 8 + us]) & ((us === WHITE) ? themLo : themHi);
+
+    for (let r = us << 1; r < (us << 1) + 2; r++) {
+      if ((rights & (1 << r)) !== 0 && (occW & castleEmpty[r]) === 0 && (dW & castleSafe[r]) === 0 && (orthW & castleShield[r]) === 0)
+        moves[m++] = castleKingFrom[r] | (CASTLE_KING_TO[r] << M_TO) | (KING << M_TYPE) | M_CASTLE;
+    }
+
+  }
+
+  //}}}
+
+  return m;
+
+}
+
+//}}}
 //{{{  formatMove
 
 function formatMove (move) {
@@ -2644,16 +2428,15 @@ function formatMove (move) {
 
   if (move !== 0) {
 
-    const fr = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
-    const to = (move & MOVE_TO_MASK) >>> MOVE_TO_BITS;
+    const from = move & 63;
+    const to   = (move >>> M_TO) & 63;
 
-    moveStr = COORDS[fr] + COORDS[to];
+    moveStr = COORDS[from] + COORDS[to];
 
-    if (uciChess960 !== 0 && (move & MOVE_CASTLE_MASK) !== 0)
-      moveStr = COORDS[fr] + COORDS[castleRookFr[castleSide(to)]];  // king takes rook
+    if (uciChess960 !== 0 && (move & M_CASTLE) !== 0)
+      moveStr = COORDS[from] + COORDS[castleRookFrom[((to >>> 5) << 1) | (((to & 7) === 2) ? 1 : 0)]];  // king takes rook
 
-    if ((move & MOVE_PROMOTE_MASK) !== 0)
-      moveStr = moveStr + PROMOTES[(move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS];
+    moveStr = moveStr + PROMOTES[(move >>> M_PROMO) & 7];
 
   }
 
@@ -2662,1325 +2445,639 @@ function formatMove (move) {
 }
 
 //}}}
-
-//{{{  canCastle
+//{{{  makeMove
 //
-// Can the side with this right (0 to 3, see CASTLE_KING_TO) castle now? It has the right
-// and is not in check. byCol is the other side. Written for FRC, where the king and rook
-// can start anywhere on the back rank; standard chess is the same test.
-//
-// - Every square the king or rook crosses or lands on must be empty, apart from the two
-//   of them. Those squares are one unbroken run, castleLo to castleHi.
-// - The king cannot cross an attacked square or go next to the other king. Whether the
-//   square it lands on is attacked is found out after the move is made, like any other
-//   move, which also covers the rook having uncovered an attack.
+// Writes the position after the move to the next ply's block. Nothing is
+// undone afterwards: the block at base is untouched. A piece on a square is a
+// feature of the net, and its hash key number is at twice that.
 //
 
-function canCastle (side, byCol) {
+function makeMove (base, move) {
 
-  const b = bdB;
+  const c = base + POS_SIZE;
 
-  const kingSq = castleKingFr[side];
-  const rookSq = castleRookFr[side];
-  const kingTo = CASTLE_KING_TO[side];
-  const hi     = castleHi[side];
+  for (let i = 0; i < P_TURN; i++)  // the boards; the rest is written below
+    pos[c + i] = pos[base + i];
 
-  for (let sq = castleLo[side]; sq <= hi; sq++)
-    if (b[sq] !== 0 && sq !== kingSq && sq !== rookSq)
-      return 0;
+  const from = move & 63;
+  const to   = (move >>> M_TO) & 63;
+  const type = (move >>> M_TYPE) & 7;
+  const us   = pos[base + P_TURN];
+  const them = us ^ 1;
 
-  const theirKing = KING | byCol;
-  const rank2     = byCol === BLACK ? -12 : 12;   // from our back rank to the one in front of it
-  const step      = kingTo > kingSq ? 1 : -1;
+  const fw = from >>> 5;
+  const fb = 1 << (from & 31);
+  const tw = to >>> 5;
+  const tb = 1 << (to & 31);
 
-  let sq = kingSq;
+  const uo = c + P_OCC + (us << 1);    // our pieces
+  const vo = c + P_OCC + (them << 1);  // theirs
 
-  while (sq !== kingTo) {
+  const fu = (us * 6) << 6;            // the features of our pieces
+  const fv = (them * 6) << 6;          // and theirs
 
-    sq += step;
+  const rights0 = pos[base + P_RIGHTS];
+  const rights  = rights0 & RIGHTS_MASK[from] & RIGHTS_MASK[to];
+  const ep0     = pos[base + P_EP] << 1;
 
-    if (b[sq + rank2 - 1] === theirKing || b[sq + rank2] === theirKing || b[sq + rank2 + 1] === theirKing)
-      return 0;
+  let kLo   = pos[base + P_KEY]     ^ ZOB[Z_TURN]     ^ ZOB[Z_EP + ep0];
+  let kHi   = pos[base + P_KEY + 1] ^ ZOB[Z_TURN + 1] ^ ZOB[Z_EP + ep0 + 1];
+  let ep    = 0;
+  let fifty = pos[base + P_FIFTY] + 1;
+  let count = pos[base + P_COUNT];
 
-    if (sq !== kingTo && isAttacked(sq, byCol) !== 0)
-      return 0;
+  if ((move & M_CASTLE) !== 0) {
 
-  }
+    // king and rook are lifted and then put down, as either may land where the other was (or stay put)
 
-  return 1;
+    const r   = (tw << 1) | (((to & 7) === 2) ? 1 : 0);
+    const rfr = castleRookFrom[r];
+    const rto = CASTLE_ROOK_TO[r];
+    const rf  = 1 << (rfr & 31);
+    const rt  = 1 << (rto & 31);
 
-}
+    pos[uo + tw]                        = (pos[uo + tw] & ~(fb | rf)) | tb | rt;
+    pos[c + P_PIECE + (KING << 1) + tw] = (pos[c + P_PIECE + (KING << 1) + tw] & ~fb) | tb;
+    pos[c + P_PIECE + (ROOK << 1) + tw] = (pos[c + P_PIECE + (ROOK << 1) + tw] & ~rf) | rt;
 
-//}}}
-//{{{  addSlide
+    const f0 = fu + (KING << 6) + to;
+    const f1 = fu + (ROOK << 6) + rto;
+    const f2 = fu + (KING << 6) + from;
+    const f3 = fu + (ROOK << 6) + rfr;
 
-function addSlide (node, move) {
+    kLo ^= ZOB[f0 << 1]       ^ ZOB[f1 << 1]       ^ ZOB[f2 << 1]       ^ ZOB[f3 << 1];
+    kHi ^= ZOB[(f0 << 1) + 1] ^ ZOB[(f1 << 1) + 1] ^ ZOB[(f2 << 1) + 1] ^ ZOB[(f3 << 1) + 1];
 
-  const m = move & MOVE_CLEAN_MASK;
+    pos[c + P_UE]     = UE_CASTLE;
+    pos[c + P_UF]     = f0 * NET_H1_SIZE;
+    pos[c + P_UF + 1] = f1 * NET_H1_SIZE;
+    pos[c + P_UF + 2] = f2 * NET_H1_SIZE;
+    pos[c + P_UF + 3] = f3 * NET_H1_SIZE;
 
-  if (m === node.hashMove) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-
-  else if (m === node.mateKiller) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_MATEKILLER;
-  }
-
-  else if (m === node.killer1) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_MYKILLERS + 1;
-  }
-
-  else if (m === node.killer2) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_MYKILLERS;
-  }
-
-  else if (node.grandparentNode !== null && m === node.grandparentNode.killer1) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_GPKILLERS + 1;
-  }
-
-  else if (node.grandparentNode !== null && m === node.grandparentNode.killer2) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_GPKILLERS;
-  }
-
-  else {
-    node.moves2[node.numMoves2++] = move;  // defer ranking until later
-  }
-
-}
-
-//}}}
-//{{{  addCastle
-
-function addCastle (node, move) {
-
-  const m = move & MOVE_CLEAN_MASK;
-
-  if (m === node.hashMove) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-
-  else if (m === node.mateKiller) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_MATEKILLER;
-  }
-
-  else if (m === node.killer1) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_MYKILLERS + 1;
-  }
-
-  else if (m === node.killer2) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_MYKILLERS;
-  }
-
-  else if (node.grandparentNode !== null && m === node.grandparentNode.killer1) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_GPKILLERS + 1;
-  }
-
-  else if (node.grandparentNode !== null && m === node.grandparentNode.killer2) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_GPKILLERS;
-  }
-
-  else {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_CASTLING;
-  }
-
-}
-
-//}}}
-//{{{  addCapture
-
-function addCapture (node, move) {
-
-  const m = move & MOVE_CLEAN_MASK;
-
-  if (m === node.hashMove) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_HASH;
   }
 
   else {
 
-    const victim = RANK_VECTOR[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];
-    const attack = RANK_VECTOR[((move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS) & PIECE_MASK];
-    const rank   = captRank(move, victim, attack);
+    const promo  = (move >>> M_PROMO) & 7;
+    const placed = (promo !== 0) ? promo : type;
 
-    if (victim > attack) {
-      node.moves[node.numMoves]   = move;
-      node.ranks[node.numMoves++] = BASE_GOODTAKES + rank;
+    const f0 = fu + (placed << 6) + to;
+    const f1 = fu + (type << 6) + from;
+
+    pos[c + P_UE] = UE_MOVE;
+
+    if ((move & M_CAPTURE) !== 0) {
+
+      let f2 = 0;
+
+      if ((move & M_EP) !== 0) {
+
+        // their pawn is on the same word as the ep square
+
+        const cb = (us === WHITE) ? tb >>> 8 : tb << 8;
+
+        pos[c + P_PIECE + tw] ^= cb;
+        pos[vo + tw]          ^= cb;
+
+        f2 = fv + ((us === WHITE) ? to - 8 : to + 8);
+
+      }
+
+      else {
+
+        const victim = (move >>> M_VICTIM) & 7;
+
+        pos[c + P_PIECE + (victim << 1) + tw] ^= tb;
+        pos[vo + tw]                          ^= tb;
+
+        f2 = fv + (victim << 6) + to;
+
+      }
+
+      kLo ^= ZOB[f2 << 1];
+      kHi ^= ZOB[(f2 << 1) + 1];
+
+      fifty = 0;
+      count--;
+
+      pos[c + P_UE]     = UE_CAPTURE;
+      pos[c + P_UF + 2] = f2 * NET_H1_SIZE;
+
     }
 
-    else if (victim === attack || see(move, 0) !== 0) {
-      node.moves[node.numMoves]   = move;
-      node.ranks[node.numMoves++] = BASE_EVENTAKES + rank;
+    pos[uo + fw] ^= fb;
+    pos[uo + tw] ^= tb;
+
+    pos[c + P_PIECE + (type << 1) + fw]   ^= fb;
+    pos[c + P_PIECE + (placed << 1) + tw] ^= tb;
+
+    kLo ^= ZOB[f0 << 1]       ^ ZOB[f1 << 1];
+    kHi ^= ZOB[(f0 << 1) + 1] ^ ZOB[(f1 << 1) + 1];
+
+    pos[c + P_UF]     = f0 * NET_H1_SIZE;
+    pos[c + P_UF + 1] = f1 * NET_H1_SIZE;
+
+    if (type === PAWN) {
+
+      fifty = 0;
+
+      // the en passant square is only kept when one of their pawns attacks it (it is on the word of the to square)
+
+      if ((move & M_DOUBLE) !== 0) {
+
+        const sq = (from + to) >>> 1;
+
+        if ((PAWN_ATT[(((us << 6) | sq) << 1) + tw] & pos[c + P_PIECE + tw] & pos[vo + tw]) !== 0)
+          ep = sq;
+
+      }
+
+    }
+
+  }
+
+  if (rights !== rights0) {
+    kLo ^= ZOB[Z_RIGHTS + (rights0 << 1)]     ^ ZOB[Z_RIGHTS + (rights << 1)];
+    kHi ^= ZOB[Z_RIGHTS + (rights0 << 1) + 1] ^ ZOB[Z_RIGHTS + (rights << 1) + 1];
+  }
+
+  pos[c + P_TURN]    = them;
+  pos[c + P_RIGHTS]  = rights;
+  pos[c + P_EP]      = ep;
+  pos[c + P_FIFTY]   = fifty;
+  pos[c + P_KEY]     = kLo ^ ZOB[Z_EP + (ep << 1)];
+  pos[c + P_KEY + 1] = kHi ^ ZOB[Z_EP + (ep << 1) + 1];
+  pos[c + P_COUNT]   = count;
+  pos[c + P_MOVE]    = move;
+
+}
+
+//}}}
+//{{{  makeNull
+//
+// Writes the position with the other side to move to the next ply's block.
+//
+
+function makeNull (base) {
+
+  const c = base + POS_SIZE;
+
+  for (let i = 0; i < P_TURN; i++)
+    pos[c + i] = pos[base + i];
+
+  const ep0 = pos[base + P_EP] << 1;
+
+  pos[c + P_TURN]    = pos[base + P_TURN] ^ 1;
+  pos[c + P_RIGHTS]  = pos[base + P_RIGHTS];
+  pos[c + P_EP]      = 0;
+  pos[c + P_FIFTY]   = 0;  // so that nothing counts as a repetition across it
+  pos[c + P_KEY]     = pos[base + P_KEY]     ^ ZOB[Z_TURN]     ^ ZOB[Z_EP + ep0];
+  pos[c + P_KEY + 1] = pos[base + P_KEY + 1] ^ ZOB[Z_TURN + 1] ^ ZOB[Z_EP + ep0 + 1];
+  pos[c + P_COUNT]   = pos[base + P_COUNT];
+  pos[c + P_MOVE]    = 0;
+  pos[c + P_UE]      = UE_COPY;
+
+}
+
+//}}}
+
+//{{{  see
+//
+// Does the move come out of the exchanges on its to square at least threshold
+// ahead (in SEE_VALUE units)? Each side takes back with its least valuable
+// piece while that pays. Pins are not looked at. Castling, promotions and en
+// passant are taken to be worth nothing either way.
+//
+
+const SEE_VALUE = new Int32Array([100, 300, 300, 500, 900, 10000]);  // by type
+
+function see (base, move, threshold) {
+
+  if ((move & (M_CASTLE | M_EP | (7 << M_PROMO))) !== 0)
+    return (threshold <= 0) | 0;
+
+  const from = move & 63;
+  const to   = (move >>> M_TO) & 63;
+  const type = (move >>> M_TYPE) & 7;
+
+  // swap is what the side about to take would be down if it stopped now
+
+  let swap = -threshold;
+
+  if ((move & M_CAPTURE) !== 0)
+    swap += SEE_VALUE[(move >>> M_VICTIM) & 7];
+
+  if (swap < 0)
+    return 0;  // not enough even if the piece is not taken back
+
+  swap = SEE_VALUE[type] - swap;
+
+  if (swap <= 0)
+    return 1;  // enough even if the piece is taken back for nothing
+
+  //{{{  play it out
+
+  let occLo = pos[base + P_OCC]     | pos[base + P_OCC + 2];
+  let occHi = pos[base + P_OCC + 1] | pos[base + P_OCC + 3];
+
+  if (from < 32)
+    occLo ^= 1 << from;
+  else
+    occHi ^= 1 << (from & 31);
+
+  const diagLo = pos[base + P_PIECE + 4] | pos[base + P_PIECE + 8];  // bishops and queens of both colours
+  const diagHi = pos[base + P_PIECE + 5] | pos[base + P_PIECE + 9];
+  const orthLo = pos[base + P_PIECE + 6] | pos[base + P_PIECE + 8];  // rooks and queens
+  const orthHi = pos[base + P_PIECE + 7] | pos[base + P_PIECE + 9];
+
+  const t2 = to << 1;
+  const bi = bishopIdx(to, occLo, occHi);
+  const ri = rookIdx(to, occLo, occHi);
+
+  // everything of either colour that attacks the to square, less whatever has been lifted off
+
+  let aLo = (PAWN_ATT[t2]       & pos[base + P_PIECE]     & pos[base + P_OCC + 2])
+          | (PAWN_ATT[128 + t2] & pos[base + P_PIECE]     & pos[base + P_OCC])
+          | (KNIGHT_ATT[t2]     & pos[base + P_PIECE + 2])
+          | (KING_ATT[t2]       & pos[base + P_PIECE + 10])
+          | (SLIDE_ATT[bi]      & diagLo)
+          | (SLIDE_ATT[ri]      & orthLo);
+
+  let aHi = (PAWN_ATT[t2 + 1]   & pos[base + P_PIECE + 1] & pos[base + P_OCC + 3])
+          | (PAWN_ATT[129 + t2] & pos[base + P_PIECE + 1] & pos[base + P_OCC + 1])
+          | (KNIGHT_ATT[t2 + 1] & pos[base + P_PIECE + 3])
+          | (KING_ATT[t2 + 1]   & pos[base + P_PIECE + 11])
+          | (SLIDE_ATT[bi + 1]  & diagHi)
+          | (SLIDE_ATT[ri + 1]  & orthHi);
+
+  aLo &= occLo;
+  aHi &= occHi;
+
+  let col = pos[base + P_TURN];
+  let res = 1;
+
+  while (1) {
+
+    col ^= 1;
+
+    const myLo = aLo & pos[base + P_OCC + (col << 1)];
+    const myHi = aHi & pos[base + P_OCC + (col << 1) + 1];
+
+    if ((myLo | myHi) === 0)
+      break;
+
+    // its least valuable attacker
+
+    let t   = PAWN;
+    let xLo = myLo & pos[base + P_PIECE];
+    let xHi = myHi & pos[base + P_PIECE + 1];
+
+    while ((xLo | xHi) === 0) {
+      t++;
+      xLo = myLo & pos[base + P_PIECE + (t << 1)];
+      xHi = myHi & pos[base + P_PIECE + (t << 1) + 1];
+    }
+
+    res ^= 1;
+
+    if (t !== KING) {
+
+      swap = SEE_VALUE[t] - swap;
+
+      if (swap < res)
+        break;
+
+    }
+
+    // lift it off, and see what was behind it
+
+    if (xLo !== 0)
+      occLo ^= xLo & -xLo;
+    else
+      occHi ^= xHi & -xHi;
+
+    if (t !== KNIGHT && t !== ROOK) {
+      const i = bishopIdx(to, occLo, occHi);
+      aLo |= SLIDE_ATT[i]   & diagLo;
+      aHi |= SLIDE_ATT[i+1] & diagHi;
+    }
+
+    if (t !== KNIGHT && t !== BISHOP && t !== PAWN) {
+      const i = rookIdx(to, occLo, occHi);
+      aLo |= SLIDE_ATT[i]   & orthLo;
+      aHi |= SLIDE_ATT[i+1] & orthHi;
+    }
+
+    aLo &= occLo;
+    aHi &= occHi;
+
+    if (t === KING) {
+
+      // the king cannot take a defended piece
+
+      if (((aLo & pos[base + P_OCC + ((col ^ 1) << 1)]) | (aHi & pos[base + P_OCC + ((col ^ 1) << 1) + 1])) !== 0)
+        res ^= 1;
+
+      break;
+
+    }
+
+  }
+
+  //}}}
+
+  return res;
+
+}
+
+//}}}
+//{{{  seeRef
+//
+// The slow way, for the st command: what the move wins or loses when each side
+// takes back on the to square with its least valuable piece while that pays.
+// occ is the board with the pieces already used lifted off.
+//
+
+function seeRefAttacker (base, to, col, occLo, occHi) {
+
+  // the square of col's least valuable piece that attacks to, -1 if none
+
+  let best     = -1;
+  let bestType = 99;
+
+  for (let sq = 0; sq < 64; sq++) {
+
+    const w = sq >>> 5;
+    const b = 1 << (sq & 31);
+
+    if ((((w === 0) ? occLo : occHi) & b) === 0 || (pos[base + P_OCC + (col << 1) + w] & b) === 0)
+      continue;
+
+    const type = pieceType(base, sq);
+
+    let hits = 0;
+
+    if (type === PAWN)
+      hits = PAWN_ATT[(((col << 6) | sq) << 1) + (to >>> 5)] & (1 << (to & 31));
+
+    else if (type === KNIGHT)
+      hits = KNIGHT_ATT[(sq << 1) + (to >>> 5)] & (1 << (to & 31));
+
+    else if (type === KING)
+      hits = KING_ATT[(sq << 1) + (to >>> 5)] & (1 << (to & 31));
+
+    else {
+
+      if (type !== ROOK) {
+        slideRays(sq, 0, occLo, occHi, 1);
+        hits |= ((to < 32) ? rayLo : rayHi) & (1 << (to & 31));
+      }
+
+      if (type !== BISHOP) {
+        slideRays(sq, 4, occLo, occHi, 1);
+        hits |= ((to < 32) ? rayLo : rayHi) & (1 << (to & 31));
+      }
+
+    }
+
+    if (hits !== 0 && type < bestType) {
+      best     = sq;
+      bestType = type;
+    }
+
+  }
+
+  return best;
+
+}
+
+function seeRefGain (base, to, col, onTo, occLo, occHi) {
+
+  // the most col can win by taking what is on the to square (worth onTo), or not
+
+  const sq = seeRefAttacker(base, to, col, occLo, occHi);
+
+  if (sq < 0)
+    return 0;
+
+  if (sq < 32)
+    occLo ^= 1 << sq;
+  else
+    occHi ^= 1 << (sq & 31);
+
+  const type = pieceType(base, sq);
+
+  if (type === KING && seeRefAttacker(base, to, col ^ 1, occLo, occHi) >= 0)
+    return 0;
+
+  return Math.max(0, onTo - seeRefGain(base, to, col ^ 1, SEE_VALUE[type], occLo, occHi));
+
+}
+
+function seeRef (base, move) {
+
+  const from = move & 63;
+  const to   = (move >>> M_TO) & 63;
+
+  let occLo = pos[base + P_OCC]     | pos[base + P_OCC + 2];
+  let occHi = pos[base + P_OCC + 1] | pos[base + P_OCC + 3];
+
+  if (from < 32)
+    occLo ^= 1 << from;
+  else
+    occHi ^= 1 << (from & 31);
+
+  let won = 0;
+
+  if ((move & M_CAPTURE) !== 0)
+    won = SEE_VALUE[(move >>> M_VICTIM) & 7];
+
+  return won - seeRefGain(base, to, pos[base + P_TURN] ^ 1, SEE_VALUE[(move >>> M_TYPE) & 7], occLo, occHi);
+
+}
+
+//}}}
+//{{{  isLegal
+//
+// Is the move (from the hash table or a killer, so perhaps from another
+// position) one that genMoves() would make for the position at base? g is
+// where genPrep() put its results.
+//
+
+function isLegal (base, g, move) {
+
+  const us   = pos[base + P_TURN];
+  const them = us ^ 1;
+  const from = move & 63;
+  const to   = (move >>> M_TO) & 63;
+  const type = (move >>> M_TYPE) & 7;
+
+  if (type > KING)
+    return 0;
+
+  // en passant and castling are rare: look for the move among the generated ones
+
+  if ((move & (M_EP | M_CASTLE)) !== 0) {
+
+    const m0 = ((base >>> POS_BITS) + 1) * MAX_MOVES;  // the next ply's list, which is not in use
+    const m1 = genMoves(base, g, m0, ((move & M_EP) !== 0) ? NOISY : QUIET);
+
+    for (let i = m0; i < m1; i++) {
+      if (moves[i] === move)
+        return 1;
+    }
+
+    return 0;
+
+  }
+
+  const fw = from >>> 5;
+  const fb = 1 << (from & 31);
+  const tw = to >>> 5;
+  const tb = 1 << (to & 31);
+
+  // our piece of that type on from, and none of ours on to
+
+  if ((pos[base + P_OCC + (us << 1) + fw] & pos[base + P_PIECE + (type << 1) + fw] & fb) === 0)
+    return 0;
+
+  if ((pos[base + P_OCC + (us << 1) + tw] & tb) !== 0)
+    return 0;
+
+  const occLo   = pos[base + P_OCC]     | pos[base + P_OCC + 2];
+  const occHi   = pos[base + P_OCC + 1] | pos[base + P_OCC + 3];
+  const capture = pos[base + P_OCC + (them << 1) + tw] & tb;
+
+  // want is the move the generator would make from here to there; aLo and aHi are where the piece may go
+
+  let want = from | (to << M_TO) | (type << M_TYPE);
+
+  if (capture !== 0)
+    want |= M_CAPTURE | (pieceType(base, to) << M_VICTIM);
+
+  let aLo = 0;
+  let aHi = 0;
+
+  if (type === KING) {
+    aLo = KING_ATT[from << 1]       & ~ginfo[g + G_DANGER];
+    aHi = KING_ATT[(from << 1) + 1] & ~ginfo[g + G_DANGER + 1];
+  }
+
+  else {
+
+    if (type === PAWN) {
+
+      const promo = (move >>> M_PROMO) & 7;
+
+      if (((to + 8) & 63) < 16) {
+        if (promo < KNIGHT || promo > QUEEN)
+          return 0;
+        want |= promo << M_PROMO;
+      }
+
+      if (capture !== 0) {
+        aLo = PAWN_ATT[((us << 6) | from) << 1];
+        aHi = PAWN_ATT[(((us << 6) | from) << 1) + 1];
+      }
+
+      else {
+
+        const s1 = (us === WHITE) ? from + 8 : from - 8;
+
+        if ((((s1 < 32) ? occLo : occHi) & (1 << (s1 & 31))) === 0) {
+
+          if (s1 < 32)
+            aLo = 1 << s1;
+          else
+            aHi = 1 << (s1 & 31);
+
+          if ((from >>> 3) === ((us === WHITE) ? 1 : 6)) {
+
+            const s2 = (us === WHITE) ? from + 16 : from - 16;
+
+            if ((((s2 < 32) ? occLo : occHi) & (1 << (s2 & 31))) === 0) {
+
+              if (s2 < 32)
+                aLo |= 1 << s2;
+              else
+                aHi |= 1 << (s2 & 31);
+
+              if (to === s2)
+                want |= M_DOUBLE;
+
+            }
+          }
+        }
+      }
+    }
+
+    else if (type === KNIGHT) {
+      aLo = KNIGHT_ATT[from << 1];
+      aHi = KNIGHT_ATT[(from << 1) + 1];
     }
 
     else {
 
-      if (m === node.mateKiller) {
-        node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_MATEKILLER;
+      if (type !== ROOK) {
+        const i = bishopIdx(from, occLo, occHi);
+        aLo = SLIDE_ATT[i];
+        aHi = SLIDE_ATT[i+1];
       }
 
-      else if (m === node.killer1) {
-        node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_MYKILLERS + 1;
-      }
-
-      else if (m === node.killer2) {
-        node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_MYKILLERS;
-      }
-
-      else if (node.grandparentNode !== null && m === node.grandparentNode.killer1) {
-        node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_GPKILLERS + 1;
-      }
-
-      else if (node.grandparentNode !== null && m === node.grandparentNode.killer2) {
-        node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_GPKILLERS;
-      }
-
-      else {
-        node.moves[node.numMoves]   = move;
-        node.ranks[node.numMoves++] = BASE_BADTAKES + rank;
-      }
-
-    }
-  }
-}
-
-//}}}
-//{{{  addPromotion
-
-function addPromotion (node, move) {
-
-  const m = move & MOVE_CLEAN_MASK;
-
-  if ((m | QPRO) === node.hashMove) {
-    node.moves[node.numMoves]   = move | QPRO;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-  else {
-    node.moves[node.numMoves]   = move | QPRO;
-    node.ranks[node.numMoves++] = BASE_PROMOTES + QUEEN;
-  }
-
-  if ((m | RPRO) === node.hashMove) {
-    node.moves[node.numMoves]   = move | RPRO;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-  else {
-    node.moves[node.numMoves]   = move | RPRO;
-    node.ranks[node.numMoves++] = BASE_PROMOTES + ROOK;
-  }
-
-  if ((m | BPRO) === node.hashMove) {
-    node.moves[node.numMoves]   = move | BPRO;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-  else {
-    node.moves[node.numMoves]   = move | BPRO;
-    node.ranks[node.numMoves++] = BASE_PROMOTES + BISHOP;
-  }
-
-  if ((m | NPRO) === node.hashMove) {
-    node.moves[node.numMoves]   = move | NPRO;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-  else {
-    node.moves[node.numMoves]   = move | NPRO;
-    node.ranks[node.numMoves++] = BASE_PROMOTES + KNIGHT;
-  }
-
-}
-
-//}}}
-//{{{  addEPTake
-
-function addEPTake (node, move) {
-
-  const m = move & MOVE_CLEAN_MASK;
-
-  if ((m | MOVE_EPTAKE_MASK) === node.hashMove) {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_HASH;
-  }
-
-  else {
-    node.moves[node.numMoves]   = move;
-    node.ranks[node.numMoves++] = BASE_EPTAKES;
-  }
-
-}
-
-//}}}
-//{{{  addQMove
-
-function addQMove (node, move) {
-
-  const m = move & MOVE_CLEAN_MASK;
-  const n = node.numMoves++;
-
-  node.moves[n] = move;
-
-  if (m === node.hashMove)
-    node.ranks[n] = BASE_HASH;
-
-  else if ((move & MOVE_PROMOTE_MASK) !== 0) {
-    if ((move & MOVE_NOISY_MASK) !== 0)
-      node.ranks[n] = BASE_PROMOTES + ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS) + 8;  // QRBN capture
-    else
-      node.ranks[n] = BASE_PROMOTES + ((move & MOVE_PROMAS_MASK) >>> MOVE_PROMAS_BITS);      // QRBN slide (allowed in qs)
-  }
-
-  else if ((move & MOVE_EPTAKE_MASK) !== 0)
-    node.ranks[n] = BASE_EPTAKES;
-
-  else {
-    const victim = RANK_VECTOR[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];
-    const attack = RANK_VECTOR[((move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS) & PIECE_MASK];
-    const rank   = captRank(move, victim, attack);
-
-    if (victim > attack)
-      node.ranks[n] = BASE_GOODTAKES + rank;
-
-    else if (victim === attack || see(move, 0) !== 0)
-      node.ranks[n] = BASE_EVENTAKES + rank;
-
-    else
-      node.numMoves--;  // loses material, so leave it out
-  }
-
-}
-
-//}}}
-//{{{  addQPromotion
-
-function addQPromotion (node, move) {
-
-  addQMove (node, move | (QUEEN-2)  << MOVE_PROMAS_BITS);
-  addQMove (node, move | (ROOK-2)   << MOVE_PROMAS_BITS);
-  addQMove (node, move | (BISHOP-2) << MOVE_PROMAS_BITS);
-  addQMove (node, move | (KNIGHT-2) << MOVE_PROMAS_BITS);
-
-}
-
-//}}}
-//{{{  addKiller
-
-function addKiller (node, score, move) {
-
-  move = move & MOVE_CLEAN_MASK;
-
-  if (move === node.hashMove)
-    return;
-
-  if ((move & (MOVE_EPTAKE_MASK | MOVE_PROMOTE_MASK)) !== 0)
-    return;  // before killers in move ordering.
-
-  if ((move & MOVE_TOOBJ_MASK) !== 0) {
-
-    const victim = RANK_VECTOR[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];
-    const attack = RANK_VECTOR[((move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS) & PIECE_MASK];
-
-    if (victim >= attack)
-      return; // before killers in move ordering.
-  }
-
-  if (score >= MINMATE && score <= MATE) {
-    node.mateKiller = move;
-    if (node.killer1 === move)
-      node.killer1 = 0;
-    if (node.killer2 === move)
-      node.killer2 = 0;
-    return;
-  }
-
-  if (node.killer1 === move || node.killer2 === move) {
-    return;
-  }
-
-  if (node.killer1 === 0) {
-    node.killer1 = move;
-    return;
-  }
-
-  if (node.killer2 === 0) {
-    node.killer2 = move;
-    return;
-  }
-
-  const tmp    = node.killer1;
-  node.killer1 = move;
-  node.killer2 = tmp;
-
-}
-
-//}}}
-//{{{  getNextMove
-
-function getNextMove (node) {
-
-  switch (node.stage) {
-
-    //{{{  node.moves
-
-    case 0: {
-
-      if (node.next !== node.numMoves) {
-
-        let maxM = 0;
-
-        const moves = node.moves;
-        const ranks = node.ranks;
-        const next  = node.next;
-        const num   = node.numMoves;
-
-        let maxR = ranks[next];
-        let maxI = next;
-
-        for (let i=next+1; i < num; i++) {
-          if (ranks[i] > maxR) {
-            maxR = ranks[i];
-            maxI = i;
-          }
-        }
-
-        maxM = moves[maxI]
-
-        moves[maxI] = moves[next];
-        ranks[maxI] = ranks[next];
-
-        node.base = maxR;
-
-        node.next++;
-
-        return maxM;
-
-      }
-
-      else {
-
-        node.stage++;
-        node.next = 0;
-
-        rankSlides(node);
-
+      if (type !== BISHOP) {
+        const i = rookIdx(from, occLo, occHi);
+        aLo |= SLIDE_ATT[i];
+        aHi |= SLIDE_ATT[i+1];
       }
 
     }
 
-    //}}}
-    //{{{  node.moves2
+    // in check it must take or block the checker, and a pinned piece stays on the line of its pin
 
-    case 1: {
+    aLo &= ginfo[g + G_TARGET];
+    aHi &= ginfo[g + G_TARGET + 1];
 
-      if (node.next !== node.numMoves2) {
-
-        let maxM = 0;
-
-        const moves = node.moves2;
-        const ranks = node.ranks2;
-        const next  = node.next;
-        const num   = node.numMoves2;
-
-        let maxR = ranks[next];
-        let maxI = next;
-
-        for (let i=next+1; i < num; i++) {
-          if (ranks[i] > maxR) {
-            maxR = ranks[i];
-            maxI = i;
-          }
-        }
-
-        maxM = moves[maxI]
-
-        moves[maxI] = moves[next];
-        ranks[maxI] = ranks[next];
-
-        node.base = maxR;
-
-        node.next++;
-
-        return maxM;
-
-      }
-
-      else {
-
-        return 0;
-
-      }
-
+    if ((ginfo[g + G_PINNED + fw] & fb) !== 0) {
+      const l = ((ginfo[g + G_KING] << 6) | from) << 1;
+      aLo &= LINE[l];
+      aHi &= LINE[l+1];
     }
 
-    //}}}
-
   }
+
+  if ((((tw === 0) ? aLo : aHi) & tb) === 0)
+    return 0;
+
+  return (want === move) ? 1 : 0;
+
 }
 
 //}}}
-
-//{{{  genMoves
-
-function genMoves (node, turn) {
-
-  node.stage     = 0;
-  node.numMoves  = 0;
-  node.numMoves2 = 0;
-  node.numQuiets = 0;
-  node.numTakes  = 0;
-  node.next      = 0;
-
-  const b = bdB;
-  const inCheck = node.inCheck;
-
-  //{{{  colour stuff
-
-  if (turn === WHITE) {
-    //{{{  white
-
-    var offsetOrth  = -12;
-    var offsetDiag1 = -13;
-    var offsetDiag2 = -11;
-    var homeRank    = 2;
-    var promoteRank = 7;
-    var rights      = bdRights & WHITE_RIGHTS;
-    var pList       = wList;
-    var theirKingSq = bList[0];
-    var pCount      = wCount;
-    var CAPTURE     = IS_BNK;
-    var aligned     = ALIGNED[wList[0]];
-
-    if (inCheck === 0 && rights !== 0) {
-
-      if ((rights & WHITE_RIGHTS_KING) !== 0 && canCastle(0, BLACK) !== 0)
-        addCastle(node, castleMove[0]);
-
-      if ((rights & WHITE_RIGHTS_QUEEN) !== 0 && canCastle(1, BLACK) !== 0)
-        addCastle(node, castleMove[1]);
-    }
-
-    //}}}
-  }
-
-  else {
-    //{{{  black
-
-    var offsetOrth  = 12;
-    var offsetDiag1 = 13;
-    var offsetDiag2 = 11;
-    var homeRank    = 7;
-    var promoteRank = 2;
-    var rights      = bdRights & BLACK_RIGHTS;
-    var pList       = bList;
-    var theirKingSq = wList[0];
-    var pCount      = bCount;
-    var CAPTURE     = IS_WNK;
-    var aligned     = ALIGNED[bList[0]];
-
-    if (inCheck === 0 && rights !== 0) {
-
-      if ((rights & BLACK_RIGHTS_KING) !== 0 && canCastle(2, WHITE) !== 0)
-        addCastle(node, castleMove[2]);
-
-      if ((rights & BLACK_RIGHTS_QUEEN) !== 0 && canCastle(3, WHITE) !== 0)
-        addCastle(node, castleMove[3]);
-    }
-
-    //}}}
-  }
-  //}}}
-
-  let next   = 0;
-  let count  = 0;
-  let to     = 0;
-  let toObj  = 0;
-  let myMove = 0;
-
-  while (count < pCount) {
-
-    //{{{  handle piece
-
-    const fr = pList[next];
-
-    if (fr === 0) {
-      next++;
-      continue;
-    }
-
-    const frObj     = b[fr];
-    const frPiece   = frObj & PIECE_MASK;
-    const frMove    = (frObj << MOVE_FROBJ_BITS) | (fr << MOVE_FR_BITS);
-    const frRank    = RANK[fr];
-    const legalMask = inCheck === 0 && aligned[fr] === 0 ? MOVE_LEGAL_MASK : 0;
-
-    switch (frPiece) {
-      //{{{  P
-
-      case 1: {
-
-        //{{{  orth
-
-        to    = fr + offsetOrth;
-        toObj = b[to];
-
-        if (toObj === 0) {
-
-          if (frRank === promoteRank)
-            addPromotion(node, frMove | to | legalMask);
-
-          else {
-            addSlide(node, frMove | to | legalMask);
-
-            if (frRank === homeRank) {
-
-              to += offsetOrth;
-              if (b[to] === 0)
-                addSlide(node, frMove | to | MOVE_EPMAKE_MASK | legalMask);
-            }
-          }
-        }
-
-
-        //}}}
-        //{{{  diag1
-
-        to    = fr + offsetDiag1;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addPromotion(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-          else
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addEPTake(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | MOVE_EPTAKE_MASK);
-
-        //}}}
-        //{{{  diag2
-
-        to    = fr + offsetDiag2;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addPromotion(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-          else
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to | legalMask);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addEPTake(node, frMove | to | MOVE_EPTAKE_MASK);
-
-        //}}}
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  N
-
-      case 2: {
-
-        myMove = frMove | legalMask;
-
-        to = fr + 25;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 25;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 23;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 23;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 14;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 14;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 10;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 10;
-        if ((toObj = b[to]) === 0)
-          addSlide(node, myMove | to);
-        else if (CAPTURE[toObj] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  B
-
-      case 3: {
-
-        myMove = frMove | legalMask;
-
-        to = fr + 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  R
-
-      case 4: {
-
-        myMove = frMove | legalMask;
-
-        to = fr + 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  Q
-
-      case 5: {
-
-        myMove = frMove | legalMask;
-
-        to = fr + 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        // R
-
-        myMove = frMove | legalMask;
-
-        to = fr + 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          addSlide(node, myMove | to), to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addCapture(node, myMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  K
-
-      case 6: {
-
-        to = fr + 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr + 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr + 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr + 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        to = fr - 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0) {
-          if ((toObj = b[to]) === 0)
-            addSlide(node, frMove | to);
-          else if (CAPTURE[toObj] !== 0)
-            addCapture(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        break;
-
-      }
-
-      //}}}
-    }
-
-    //}}}
-
-    next++;
-    count++
-
-  }
-}
-
-//}}}
-//{{{  genQMoves
-
-function genQMoves (node, turn) {
-
-  node.stage     = 0;
-  node.numMoves  = 0;
-  node.numMoves2 = 0;
-  node.next      = 0;
-
-  const b = bdB;
-
-  //{{{  colour stuff
-
-  if (turn === WHITE) {
-    //{{{  white
-
-    var offsetOrth  = -12;
-    var offsetDiag1 = -13;
-    var offsetDiag2 = -11;
-    var promoteRank = 7;
-    var pList       = wList;
-    var theirKingSq = bList[0];
-    var pCount      = wCount;
-    var CAPTURE     = IS_BNK;
-
-    //}}}
-  }
-
-  else {
-    //{{{  black
-
-    var offsetOrth  = 12;
-    var offsetDiag1 = 13;
-    var offsetDiag2 = 11;
-    var promoteRank = 2;
-    var pList       = bList;
-    var theirKingSq = wList[0];
-    var pCount      = bCount;
-    var CAPTURE     = IS_WNK;
-
-    //}}}
-  }
-
-  //}}}
-
-  let next  = 0;
-  let count = 0;
-  let to    = 0;
-  let toObj = 0;
-
-  while (count < pCount) {
-
-    //{{{  handle piece
-
-    const fr = pList[next];
-    if (fr === 0) {
-      next++;
-      continue;
-    }
-
-    const frObj   = b[fr];
-    const frPiece = frObj & PIECE_MASK;
-    const frMove  = (frObj << MOVE_FROBJ_BITS) | (fr << MOVE_FR_BITS);
-    const frRank  = RANK[fr];
-
-    switch (frPiece) {
-      //{{{  P
-
-      case 1: {
-
-        //{{{  orth
-
-        to    = fr + offsetOrth;
-        toObj = b[to];
-
-        if (toObj === 0) {
-
-          if (frRank === promoteRank)
-            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | to);
-
-        }
-
-        //}}}
-        //{{{  diag1
-
-        to    = fr + offsetDiag1;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-          else
-            addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addQMove(node, MOVE_EPTAKE_MASK | frMove | to);
-
-        //}}}
-        //{{{  diag2
-
-        to    = fr + offsetDiag2;
-        toObj = b[to];
-
-        if (CAPTURE[toObj] !== 0) {
-
-          if (frRank === promoteRank)
-            addQPromotion(node, MOVE_PROMOTE_MASK | frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-          else
-            addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-        }
-
-        else if (toObj === 0 && to === bdEp)
-          addQMove(node, MOVE_EPTAKE_MASK | frMove | to);
-
-        //}}}
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  N
-
-      case 2: {
-
-        to = fr + 25;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 25;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 23;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 23;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 14;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 14;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 10;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 10;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  B
-
-      case 3: {
-
-        to = fr + 11;
-        while (b[to] === 0)
-          to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  R
-
-      case 4: {
-
-        to = fr + 1;
-        while (b[to] === 0)
-          to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  Q
-
-      case 5: {
-
-        to = fr + 11;
-        while (b[to] === 0)
-          to += 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        while (b[to] === 0)
-          to -= 11;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        while (b[to] === 0)
-          to += 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        while (b[to] === 0)
-          to -= 13;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        // R
-
-        to = fr + 1;
-        while (b[to] === 0)
-          to += 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        while (b[to] === 0)
-          to -= 1;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        while (b[to] === 0)
-          to += 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        while (b[to] === 0)
-          to -= 12;
-        if (CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-      //{{{  K
-
-      case 6: {
-
-        to = fr + 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 11;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 13;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 1;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr + 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        to = fr - 12;
-        if (ADJACENT[Math.abs(to-theirKingSq)] === 0 && CAPTURE[toObj = b[to]] !== 0)
-          addQMove(node, frMove | (toObj << MOVE_TOOBJ_BITS) | to);
-
-        break;
-
-      }
-
-      //}}}
-    }
-
-    //}}}
-
-    next++;
-    count++
-
-  }
-}
-
-//}}}
-
 //{{{  history
 //
-// Three tables, all cleared in newGame(). objHistory is indexed by the moving piece and
-// its to square. contHistory is the same thing again, but one table for each previous move -
-// the row is the piece and to square of an earlier move (c1 for the move that led to this
-// node, c2 for the move before that) and the column is the piece and to square of this move.
+// Three tables, all cleared in newGame(). quietHist[] is indexed by the moving
+// piece and its to square. contHist[] is the same thing again, but one table
+// for each earlier move: the row is the piece and to square of an earlier move
+// (r1 for the move that led to the node, r2 for the move before that, see
+// contRow()) and the column is the piece and to square of this move. A quiet
+// move that causes a cutoff is rewarded and the quiet moves tried before it are
+// penalised. killers[] holds two quiet moves a ply that caused cutoffs there.
 //
 
-const objHistory  = new Int32Array(15 * 256);
-const contHistory = new Int16Array((CONT_SIZE + 1) * CONT_SIZE);
-const HMAP        = new Uint32Array(15 * 256);  // piece+colour and square -> 0..767, see initSearch()
+const quietHist = new Int32Array(12 * 64);
+const contHist  = new Int16Array((CONT_SIZE + 1) * CONT_SIZE);
+const killers = new Int32Array(MAX_PLY * 2);
+const tried   = new Int32Array(MAX_PLY * MAX_MOVES);  // the quiet moves a node has searched
 
-//{{{  rankSlides
-function rankSlides (node) {
-
-  const c1 = node.prevBase;
-  const c2 = prev2Base(node);
-
-  for (let i=0; i < node.numMoves2; i++) {
-
-    const move  = node.moves2[i];
-    const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-    const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-
-    const fr          = (move & MOVE_FR_MASK) >>> MOVE_FR_BITS;
-    const slideScores = SLIDE_SCORES[frObj];
-
-    node.ranks2[i] = BASE_HISSLIDE + getHistory(move, c1, c2) + slideScores[to] - slideScores[fr];
-
-  }
-}
-
-//}}}
-
-
-//{{{  contBase
 //
-// The row of contHistory for a move.
+// captHist[] is the same idea for captures: indexed by the moving piece, its to
+// square and the type taken. It only orders captures within their kind, see
+// pickNext(). triedNoisy[] is the noisy moves a node has searched.
 //
 
-function contBase (move) {
+const captHist   = new Int16Array(12 * 64 * 8);
+const triedNoisy = new Int32Array(MAX_PLY * MAX_MOVES);
 
-  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-
-  return Math.imul(HMAP[(frObj << 8) + to], CONT_SIZE);
-
-}
-
-//}}}
-//{{{  prev2Base
-//
-// The row of contHistory for the move before the one that led to node.
-//
-
-function prev2Base (node) {
-
-  if (node.parentNode !== null)
-    return node.parentNode.prevBase;
-
-  return CONT_NONE;
-
-}
-
-//}}}
 //{{{  historyStep
 //
 // The second term pulls the score back towards 0 in proportion to its size, which keeps it
@@ -3994,111 +3091,106 @@ function historyStep (his, bonus) {
 }
 
 //}}}
-//{{{  addHistory
+//{{{  contRow
+//
+// The row of contHist for the move that led to the position at base:
+// CONT_NONE if there was none.
+//
 
-function addHistory (bonus, move, c1, c2) {
+function contRow (base) {
 
-  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-  const idx   = (frObj << 8) + to;
-  const h     = HMAP[idx];
+  const move = pos[base + P_MOVE];
 
-  objHistory[idx]     = historyStep(objHistory[idx],     bonus);
-  contHistory[c1 + h] = historyStep(contHistory[c1 + h], bonus);
-  contHistory[c2 + h] = historyStep(contHistory[c2 + h], bonus);
+  if (move === 0)
+    return CONT_NONE;
+
+  return (((pos[base + P_TURN] ^ 1) * 6 + ((move >>> M_TYPE) & 7)) << 6) + ((move >>> M_TO) & 63);
 
 }
 
 //}}}
 //{{{  getHistory
 
-function getHistory (move, c1, c2) {
+function getHistory (us, move, r1, r2) {
 
-  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-  const idx   = (frObj << 8) + to;
-  const h     = HMAP[idx];
+  const i = ((us * 6 + ((move >>> M_TYPE) & 7)) << 6) + ((move >>> M_TO) & 63);
 
-  return objHistory[idx] + contHistory[c1 + h] + contHistory[c2 + h];
+  return quietHist[i] + contHist[r1 * CONT_SIZE + i] + contHist[r2 * CONT_SIZE + i];
+
+}
+
+//}}}
+//{{{  addHistory
+
+function addHistory (us, move, bonus, r1, r2) {
+
+  const i  = ((us * 6 + ((move >>> M_TYPE) & 7)) << 6) + ((move >>> M_TO) & 63);
+  const i1 = r1 * CONT_SIZE + i;
+  const i2 = r2 * CONT_SIZE + i;
+
+  quietHist[i] = historyStep(quietHist[i], bonus);
+  contHist[i1] = historyStep(contHist[i1], bonus);
+  contHist[i2] = historyStep(contHist[i2], bonus);
 
 }
 
 //}}}
 //{{{  updateHistory
 //
-// A quiet move caused a cutoff: reward it and penalise the quiets searched before it.
+// A quiet move caused a cutoff at ply: it becomes a killer, it is rewarded and
+// the numTried quiets searched before it are penalised.
 //
 
-function updateHistory (node, depth, bestMove) {
+function updateHistory (us, ply, depth, bestMove, numTried, r1, r2) {
 
-  const bonus  = Math.min(Math.imul(28, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
-  const quiets = node.quiets;
-  const num    = node.numQuiets;
-  const c1     = node.prevBase;
-  const c2     = prev2Base(node);
+  const k = ply << 1;
 
-  addHistory(bonus, bestMove, c1, c2);
+  if (killers[k] !== bestMove) {
+    killers[k+1] = killers[k];
+    killers[k]   = bestMove;
+  }
 
-  for (let i=0; i < num; i++)
-    addHistory(-bonus, quiets[i], c1, c2);
+  const bonus = Math.min(Math.imul(HISTORY_BONUS_MUL, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const t     = ply * MAX_MOVES;
+
+  addHistory(us, bestMove, bonus, r1, r2);
+
+  for (let i = 0; i < numTried; i++)
+    addHistory(us, tried[t + i], -bonus, r1, r2);
 
 }
 
 //}}}
-//{{{  capthist
-//
-// The same idea for captures: a table indexed by the moving piece and its to square, then
-// the piece taken (0 for en passant). It only orders captures within their kind (good, even,
-// bad), ahead of most valuable victim, see captRank().
-//
-
-const captHistory = new Int16Array(CONT_SIZE * 8);
-
 //{{{  captIndex
 
-function captIndex (move) {
+function captIndex (us, move) {
 
-  const frObj = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const to    = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-  const taken = ((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK;
-
-  return (HMAP[(frObj << 8) + to] << 3) + taken;
-
-}
-
-//}}}
-//{{{  captRank
-//
-// The rank of a capture within its kind, 0..999: victim (64 a step) less attacker as before,
-// and the history scaled to +/- 256.
-//
-
-function captRank (move, victim, attack) {
-
-  return 300 + (victim << 6) - attack + (captHistory[captIndex(move)] >> 6);
+  return ((((us * 6 + ((move >>> M_TYPE) & 7)) << 6) + ((move >>> M_TO) & 63)) << 3) + ((move >>> M_VICTIM) & 7);
 
 }
 
 //}}}
 //{{{  updateCaptHistory
 //
-// A move caused a cutoff: reward it if it is a capture and penalise the captures searched before it.
+// A move caused a cutoff: reward it if it is a capture and penalise the
+// numTried noisy moves searched before it.
 //
 
-function updateCaptHistory (node, depth, bestMove) {
+function updateCaptHistory (us, ply, depth, bestMove, numTried) {
 
-  const bonus = Math.min(Math.imul(28, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
-  const takes = node.takes;
-  const num   = node.numTakes;
+  const bonus = Math.min(Math.imul(HISTORY_BONUS_MUL, Math.imul(depth, depth)), HISTORY_BONUS_MAX);
+  const t     = ply * MAX_MOVES;
 
-  if ((bestMove & MOVE_NOISY_MASK) !== 0) {
-    const idx = captIndex(bestMove);
-    captHistory[idx] = historyStep(captHistory[idx], bonus);
+  if ((bestMove & M_CAPTURE) !== 0) {
+    const i = captIndex(us, bestMove);
+    captHist[i] = historyStep(captHist[i], bonus);
   }
 
-  for (let i=0; i < num; i++) {
-    const idx = captIndex(takes[i]);
-    captHistory[idx] = historyStep(captHistory[idx], -bonus);
+  for (let i = 0; i < numTried; i++) {
+    if ((triedNoisy[t + i] & M_CAPTURE) !== 0) {
+      const j = captIndex(us, triedNoisy[t + i]);
+      captHist[j] = historyStep(captHist[j], -bonus);
+    }
   }
 
 }
@@ -4110,37 +3202,90 @@ function updateCaptHistory (node, depth, bestMove) {
 //
 // The static eval tends to be wrong in the same direction for positions that share a
 // pawn structure, or that share the pieces of one side. For each side to move there is
-// a table for each of the three keys in corrKeys, holding a running average of how far
-// the search score was from the static eval (in units of 1/CORR_GRAIN). The sum of the
-// three entries for a position, over CORR_DIV, is added to its static eval.
+// a table for each of three keys (the pawns, white's other pieces, black's other pieces),
+// holding a running average of how far the search score was from the static eval (in
+// units of 1/CORR_GRAIN). The sum of the entries for a position, over CORR_DIV, is
+// added to its static eval. The keys are worked out from the boards when wanted, by
+// corrKeys(), not kept up to date move by move.
 //
 // contCorr is a fourth table of the same kind, keyed by the last two moves (the piece and
-// to square of each, as in contHistory), which also say whose turn it is.
+// to square of each, as in contHist), which also say whose turn it is.
 //
 
 const corrHist = new Int16Array(2 * 3 * CORR_SIZE);
 const contCorr = new Int16Array((CONT_SIZE + 1) * (CONT_SIZE + 1));
 
-//{{{  contCorrIndex
+let corrK0 = 0;  // set by corrKeys(): where the position's entries are in corrHist
+let corrK1 = 0;
+let corrK2 = 0;
 
-function contCorrIndex (node) {
+//{{{  corrMix
 
-  return Math.imul((node.prevBase / CONT_SIZE) | 0, CONT_SIZE + 1) + ((prev2Base(node) / CONT_SIZE) | 0);
+function corrMix (h, w) {
+
+  h = Math.imul(h ^ w, -1640531535);
+
+  return h ^ (h >>> 15);
 
 }
 
 //}}}
+//{{{  corrEnd
 
+function corrEnd (h) {
+
+  h ^= h >>> 16;
+  h  = Math.imul(h, -2048144789);
+  h ^= h >>> 13;
+  h  = Math.imul(h, -1028477387);
+  h ^= h >>> 16;
+
+  return h & CORR_MASK;
+
+}
+
+//}}}
+//{{{  corrKeys
+
+function corrKeys (base) {
+
+  const t   = pos[base + P_TURN] * 3 * CORR_SIZE;
+  const wLo = pos[base + P_OCC];
+  const wHi = pos[base + P_OCC + 1];
+  const bLo = pos[base + P_OCC + 2];
+  const bHi = pos[base + P_OCC + 3];
+
+  let h0 = 0;
+  let h1 = 0;
+  let h2 = 0;
+
+  h0 = corrMix(h0, pos[base + P_PIECE]     & wLo);
+  h0 = corrMix(h0, pos[base + P_PIECE + 1] & wHi);
+  h0 = corrMix(h0, pos[base + P_PIECE]     & bLo);
+  h0 = corrMix(h0, pos[base + P_PIECE + 1] & bHi);
+
+  for (let i = base + P_PIECE + 2; i < base + P_PIECE + 12; i += 2) {
+    h1 = corrMix(h1, pos[i]   & wLo);
+    h1 = corrMix(h1, pos[i+1] & wHi);
+    h2 = corrMix(h2, pos[i]   & bLo);
+    h2 = corrMix(h2, pos[i+1] & bHi);
+  }
+
+  corrK0 = t                 + corrEnd(h0);
+  corrK1 = t + CORR_SIZE     + corrEnd(h1);
+  corrK2 = t + 2 * CORR_SIZE + corrEnd(h2);
+
+}
+
+//}}}
 //{{{  corrGet
+//
+// Call corrKeys() first. r1 and r2 are the rows of the last two moves.
+//
 
-function corrGet (node, turn) {
+function corrGet (r1, r2) {
 
-  const base = Math.imul(turn >>> 3, 3 * CORR_SIZE);
-
-  const sum = corrHist[base                 + (corrKeys[0] & CORR_MASK)]
-            + corrHist[base + CORR_SIZE     + (corrKeys[1] & CORR_MASK)]
-            + corrHist[base + 2 * CORR_SIZE + (corrKeys[2] & CORR_MASK)]
-            + contCorr[contCorrIndex(node)];
+  const sum = corrHist[corrK0] + corrHist[corrK1] + corrHist[corrK2] + contCorr[r1 * (CONT_SIZE + 1) + r2];
 
   return (sum / CORR_DIV) | 0;
 
@@ -4152,25 +3297,317 @@ function corrGet (node, turn) {
 // diff is the search score minus the (corrected) static eval. Deeper searches count for more.
 //
 
-function corrUpdate (node, turn, depth, diff) {
+function corrUpdate (k0, k1, k2, r1, r2, depth, diff) {
 
-  const base   = Math.imul(turn >>> 3, 3 * CORR_SIZE);
-  const weight = Math.min(depth + 1, 16);
+  const weight = Math.min(depth + 1, CORR_WEIGHT);
   const target = Math.imul(Math.imul(diff, CORR_GRAIN), weight);
 
-  for (let i=0; i < 3; i++) {
-    const idx = base + Math.imul(i, CORR_SIZE) + (corrKeys[i] & CORR_MASK);
-    const v   = ((Math.imul(corrHist[idx], 256 - weight) + target) / 256) | 0;
-    corrHist[idx] = Math.max(Math.min(v, CORR_MAX), -CORR_MAX);
-  }
+  const v0 = ((Math.imul(corrHist[k0], 256 - weight) + target) / 256) | 0;
+  corrHist[k0] = Math.max(Math.min(v0, CORR_MAX), -CORR_MAX);
 
-  const idx = contCorrIndex(node);
-  const v   = ((Math.imul(contCorr[idx], 256 - weight) + target) / 256) | 0;
-  contCorr[idx] = Math.max(Math.min(v, CORR_MAX), -CORR_MAX);
+  const v1 = ((Math.imul(corrHist[k1], 256 - weight) + target) / 256) | 0;
+  corrHist[k1] = Math.max(Math.min(v1, CORR_MAX), -CORR_MAX);
+
+  const v2 = ((Math.imul(corrHist[k2], 256 - weight) + target) / 256) | 0;
+  corrHist[k2] = Math.max(Math.min(v2, CORR_MAX), -CORR_MAX);
+
+  const i = r1 * (CONT_SIZE + 1) + r2;
+  const v = ((Math.imul(contCorr[i], 256 - weight) + target) / 256) | 0;
+  contCorr[i] = Math.max(Math.min(v, CORR_MAX), -CORR_MAX);
 
 }
 
 //}}}
+
+//}}}
+//{{{  picker
+//
+// Hands a node its moves one at a time, best guess first: the hash move (before
+// anything is generated), the noisy moves that do not lose material, two
+// killers, the noisy moves that do (and the under-promotions), the quiet moves.
+// Its state for a ply is PK_SIZE words of pk[]. ranks[] is beside moves[].
+//
+// A noisy move that loses material is found out when it is picked and is put
+// back at the front of the ply's list, where the moves already picked were;
+// the quiet moves are then generated after them. Quiescence drops them.
+//
+
+const PK_STAGE = 0;
+const PK_NEXT  = 1;  // the next move of the list to look at
+const PK_END   = 2;  // where the list ends
+const PK_TT    = 3;  // the hash move, 0 if none
+const PK_K1    = 4;  // the killers, 0 if not tried
+const PK_K2    = 5;
+const PK_QS    = 6;  // 1 in quiescence: noisy moves only
+const PK_BAD   = 7;  // how many noisy moves have been put back
+const PK_R1    = 8;  // the contHist rows of the last two moves
+const PK_R2    = 9;
+const PK_SIZE  = 16;
+
+const ST_TT        = 0;
+const ST_GEN_NOISY = 1;
+const ST_NOISY     = 2;
+const ST_KILLER1   = 3;
+const ST_KILLER2   = 4;
+const ST_BAD       = 5;
+const ST_GEN_QUIET = 6;
+const ST_QUIET     = 7;
+const ST_DONE      = 8;
+
+const PIECE_RANK = new Int32Array([1, 2, 2, 4, 5, 6]);  // by type, for ordering captures
+
+const pk    = new Int32Array(MAX_PLY * PK_SIZE);
+const ranks = new Int32Array(MAX_PLY * MAX_MOVES);
+
+//{{{  pickInit
+//
+// ttMove must be legal (or 0). genPrep() must have been called for the ply.
+//
+
+function pickInit (ply, ttMove, qs, r1, r2) {
+
+  const p = ply * PK_SIZE;
+
+  pk[p + PK_STAGE] = ST_TT;
+  pk[p + PK_TT]    = ttMove;
+  pk[p + PK_K1]    = 0;
+  pk[p + PK_K2]    = 0;
+  pk[p + PK_QS]    = qs;
+  pk[p + PK_BAD]   = 0;
+  pk[p + PK_R1]    = r1;
+  pk[p + PK_R2]    = r2;
+
+}
+
+//}}}
+//{{{  pickBest
+//
+// The highest ranked move left in the list, 0 if there is none.
+//
+
+function pickBest (p) {
+
+  const next = pk[p + PK_NEXT];
+  const end  = pk[p + PK_END];
+
+  if (next >= end)
+    return 0;
+
+  let best = next;
+
+  for (let i = next + 1; i < end; i++) {
+    if (ranks[i] > ranks[best])
+      best = i;
+  }
+
+  const move = moves[best];
+
+  moves[best] = moves[next];
+  ranks[best] = ranks[next];
+
+  pk[p + PK_NEXT] = next + 1;
+
+  return move;
+
+}
+
+//}}}
+//{{{  pickNext
+//
+// The next move of the position at base, 0 when there are no more.
+//
+
+function pickNext (base, ply) {
+
+  const p  = ply * PK_SIZE;
+  const g  = ply * G_SIZE;
+  const m0 = ply * MAX_MOVES;
+
+  while (1) {
+
+    const stage = pk[p + PK_STAGE];
+
+    if (stage === ST_TT) {
+
+      pk[p + PK_STAGE] = ST_GEN_NOISY;
+
+      if (pk[p + PK_TT] !== 0)
+        return pk[p + PK_TT];
+
+    }
+
+    else if (stage === ST_GEN_NOISY) {
+
+      const m1 = genMoves(base, g, m0, NOISY);
+
+      // queening first, then captures of a bigger piece, then the other captures, then
+      // under-promotions. within those, the biggest piece taken by the smallest, and the capture history
+
+      const us = pos[base + P_TURN];
+
+      for (let i = m0; i < m1; i++) {
+
+        const move  = moves[i];
+        const promo = (move >>> M_PROMO) & 7;
+
+        let rank = 300;
+
+        if ((move & M_CAPTURE) !== 0) {
+
+          const victim = PIECE_RANK[(move >>> M_VICTIM) & 7];
+          const attack = PIECE_RANK[(move >>> M_TYPE) & 7];
+
+          rank += (victim << 6) - attack + (captHist[captIndex(us, move)] >> 6);
+
+          if (victim > attack)
+            rank += 4096;
+
+        }
+
+        if (promo === QUEEN)
+          rank += 8192;
+        else if (promo !== 0)
+          rank -= 100000;
+
+        ranks[i] = rank;
+
+      }
+
+      pk[p + PK_NEXT]  = m0;
+      pk[p + PK_END]   = m1;
+      pk[p + PK_STAGE] = ST_NOISY;
+
+    }
+
+    else if (stage === ST_NOISY) {
+
+      const move = pickBest(p);
+
+      if (move === 0)
+        pk[p + PK_STAGE] = (pk[p + PK_QS] !== 0) ? ST_DONE : ST_KILLER1;
+
+      else if (move !== pk[p + PK_TT]) {
+
+        const promo = (move >>> M_PROMO) & 7;
+
+        let bad = 0;
+
+        if (promo !== 0)
+          bad = (promo !== QUEEN) | 0;
+
+        else if ((move & M_EP) === 0 && PIECE_RANK[(move >>> M_VICTIM) & 7] < PIECE_RANK[(move >>> M_TYPE) & 7])
+          bad = (see(base, move, 0) === 0) | 0;
+
+        if (bad === 0)
+          return move;
+
+        if (pk[p + PK_QS] === 0) {
+          moves[m0 + pk[p + PK_BAD]] = move;
+          pk[p + PK_BAD]++;
+        }
+
+      }
+
+    }
+
+    else if (stage === ST_KILLER1) {
+
+      const k = killers[ply << 1];
+
+      pk[p + PK_STAGE] = ST_KILLER2;
+
+      if (k !== 0 && k !== pk[p + PK_TT] && isLegal(base, g, k) !== 0) {
+        pk[p + PK_K1] = k;
+        return k;
+      }
+
+    }
+
+    else if (stage === ST_KILLER2) {
+
+      const k = killers[(ply << 1) + 1];
+
+      pk[p + PK_STAGE] = ST_BAD;
+      pk[p + PK_NEXT]  = m0;
+
+      if (k !== 0 && k !== pk[p + PK_TT] && isLegal(base, g, k) !== 0) {
+        pk[p + PK_K2] = k;
+        return k;
+      }
+
+    }
+
+    else if (stage === ST_BAD) {
+
+      const i = pk[p + PK_NEXT];
+
+      if (i < m0 + pk[p + PK_BAD]) {
+        pk[p + PK_NEXT] = i + 1;
+        return moves[i];
+      }
+
+      pk[p + PK_STAGE] = ST_GEN_QUIET;
+
+    }
+
+    else if (stage === ST_GEN_QUIET) {
+
+      const mq = m0 + pk[p + PK_BAD];
+      const m1 = genMoves(base, g, mq, QUIET);
+      const us = pos[base + P_TURN];
+
+      // rank them and sort them, best first (most of them get searched when it comes to this)
+
+      for (let i = mq; i < m1; i++) {
+
+        const move = moves[i];
+        const rank = getHistory(us, move, pk[p + PK_R1], pk[p + PK_R2]);
+
+        let j = i - 1;
+
+        while (j >= mq && ranks[j] < rank) {
+          ranks[j+1] = ranks[j];
+          moves[j+1] = moves[j];
+          j--;
+        }
+
+        ranks[j+1] = rank;
+        moves[j+1] = move;
+
+      }
+
+      pk[p + PK_NEXT]  = mq;
+      pk[p + PK_END]   = m1;
+      pk[p + PK_STAGE] = ST_QUIET;
+
+    }
+
+    else if (stage === ST_QUIET) {
+
+      const i = pk[p + PK_NEXT];
+
+      if (i >= pk[p + PK_END])
+        pk[p + PK_STAGE] = ST_DONE;
+
+      else {
+
+        const move = moves[i];
+
+        pk[p + PK_NEXT] = i + 1;
+
+        if (move !== pk[p + PK_TT] && move !== pk[p + PK_K1] && move !== pk[p + PK_K2])
+          return move;
+
+      }
+
+    }
+
+    else
+      return 0;
+
+  }
+
+}
 
 //}}}
 
@@ -4178,61 +3615,14 @@ function corrUpdate (node, turn, depth, diff) {
 
 //}}}
 //{{{  evaluate
+//
+// The net's eval of the position at base for the side to move. isDraw() deals
+// with the positions nobody can win (bare kings, a lone knight or bishop).
+//
 
-function evaluate (node, turn) {
+function evaluate (base) {
 
-  //{{{  init counts
-
-  const numPieces = wCount + bCount;
-
-  const wNumQueens  = wCounts[QUEEN];
-  const wNumRooks   = wCounts[ROOK];
-  const wNumBishops = wCounts[BISHOP];
-  const wNumKnights = wCounts[KNIGHT];
-  const wNumPawns   = wCounts[PAWN];
-
-  const bNumQueens  = bCounts[QUEEN];
-  const bNumRooks   = bCounts[ROOK];
-  const bNumBishops = bCounts[BISHOP];
-  const bNumKnights = bCounts[KNIGHT];
-  const bNumPawns   = bCounts[PAWN];
-
-  //}}}
-  //{{{  check counts
-
-  if (numPieces === 2)
-    return 0;
-
-  if (numPieces === 3 && (wNumKnights !== 0 || wNumBishops !== 0 || bNumKnights !== 0 || bNumBishops !== 0))
-    return 0;
-
-  if (numPieces === 4 && (wNumKnights !== 0 || wNumBishops !== 0) && (bNumKnights !== 0 || bNumBishops !== 0))
-    return 0;
-
-  if (numPieces === 4 && (wNumKnights === 2 || bNumKnights === 2))
-    return 0;
-
-  if (numPieces === 5 && wNumKnights === 2 && (bNumKnights !== 0 || bNumBishops !== 0))
-    return 0;
-
-  if (numPieces === 5 && bNumKnights === 2 && (wNumKnights !== 0 || wNumBishops !== 0))
-    return 0;
-
-  if (numPieces === 5 && wNumBishops === 2 && bNumBishops !== 0)
-    return 0;
-
-  if (numPieces === 5 && bNumBishops === 2 && wNumBishops !== 0)
-    return 0;
-
-  if (numPieces === 4 && wNumRooks !== 0 && bNumRooks !== 0)
-    return 0;
-
-  if (numPieces === 4 && wNumQueens !== 0 && bNumQueens !== 0)
-    return 0;
-
-  //}}}
-
-  return netEval(node, turn);
+  return netEval(base);
 
 }
 
@@ -4240,6 +3630,11 @@ function evaluate (node, turn) {
 //{{{  search
 
 const LMR_LOOKUP = new Uint16Array(MAX_PLY * MAX_MOVES);  // in 1/100 plies, see initSearch()
+const MATERIAL   = new Int32Array([100, 394, 388, 588, 1207, 10000]);  // by type
+
+const pv       = new Int32Array(MAX_PLY * MAX_PLY);  // a ply's best line, first move first
+const pvLen    = new Int32Array(MAX_PLY);
+const excluded = new Int32Array(MAX_PLY);            // the move a singular search leaves out at a ply, 0 if none
 
 //{{{  stats
 
@@ -4247,13 +3642,14 @@ let statsStartTime = 0;
 let statsNodes     = 0;  // @i64
 let statsSoftTime  = 0;  // stop between id iterations when this has gone (scaled, see go()); 0 when not playing to a clock
 let statsMoveTime  = 0;  // stop mid search when this has gone
-let statsRootNodes = 0;  // @i64 nodes in the last complete rootSearch()
+let statsRootMoves = 0;  // how many legal moves the root had to look at (with more than one line, less those of the lines found)
+let statsRootNodes = 0;  // @i64 nodes in the last complete search of the root
 let statsBestNodes = 0;  // @i64 those of them below its best move
 let statsSoftNodes = 0;  // stop between id iterations when reached
 let statsHardNodes = 0;  // stop mid search when reached
 let statsTimeOut   = 0;
 let statsSelDepth  = 0;
-let statsRootDepth = 0;  // depth of the current root search
+let statsRootDepth = 0;  // depth of the current search of the root
 let statsBestMove  = 0;
 let statsBestScore = 0;
 
@@ -4307,9 +3703,9 @@ function checkTime () {
 // there is a slot for every root move because temperature needs them all, plus slot MAX_LINES
 // which is scratch for the sort.
 //
-// In an iteration go() searches the lines in turn. rootSearch() skips the moves of the lines
-// already found in this iteration, multiPVMove[0..rootNumExcluded-1], so each line is the best
-// of the remaining moves. rootNumLegal is how many legal moves rootSearch() had left to look at.
+// In an iteration go() searches the lines in turn. At the root search() skips the moves of the
+// lines already found in this iteration, multiPVMove[0..rootNumExcluded-1], so each line is the
+// best of the remaining moves. With one line (the usual case) slot 0 is just the last result.
 //
 
 let multiPV = 1;
@@ -4317,10 +3713,10 @@ let multiPV = 1;
 const MAX_MULTIPV = 10;         // most lines the MultiPV option can ask for
 const MAX_LINES   = MAX_MOVES;  // most lines go() can search
 
-const multiPVMove  = new Uint32Array(MAX_LINES + 1);
+const multiPVMove  = new Int32Array(MAX_LINES + 1);
 const multiPVScore = new Int32Array(MAX_LINES + 1);
 const multiPVPvLen = new Int32Array(MAX_LINES + 1);
-const multiPVPv    = new Uint32Array((MAX_LINES + 1) * MAX_MOVES);
+const multiPVPv    = new Int32Array((MAX_LINES + 1) * MAX_PLY);  // first move first, like pv[]
 
 let multiPVNum = 0;
 
@@ -4332,7 +3728,8 @@ function multiPVCopy (to, fr) {
   multiPVScore[to] = multiPVScore[fr];
   multiPVPvLen[to] = multiPVPvLen[fr];
 
-  multiPVPv.set(multiPVPv.subarray(fr * MAX_MOVES, fr * MAX_MOVES + multiPVPvLen[fr]), to * MAX_MOVES);
+  for (let i = 0; i < multiPVPvLen[fr]; i++)
+    multiPVPv[to * MAX_PLY + i] = multiPVPv[fr * MAX_PLY + i];
 
 }
 
@@ -4346,9 +3743,10 @@ function multiPVSet (slot, move, score) {
 
   multiPVMove[slot]  = move;
   multiPVScore[slot] = score;
-  multiPVPvLen[slot] = rootNode.pvLen;
+  multiPVPvLen[slot] = pvLen[0];
 
-  multiPVPv.set(rootNode.pv.subarray(0, rootNode.pvLen), slot * MAX_MOVES);
+  for (let i = 0; i < pvLen[0]; i++)
+    multiPVPv[slot * MAX_PLY + i] = pv[i];
 
   if (slot >= multiPVNum)
     multiPVNum = slot + 1;
@@ -4383,17 +3781,14 @@ function multiPVSort (n) {
 
 //}}}
 
-let rootNumExcluded = 0;  // see rootSearch()
-let rootNumLegal    = 0;
+let rootNumExcluded = 0;  // see search()
 
 //{{{  rootIsExcluded
 
 function rootIsExcluded (move) {
 
-  const m = move & MOVE_CLEAN_MASK;
-
   for (let i=0; i < rootNumExcluded; i++) {
-    if ((multiPVMove[i] & MOVE_CLEAN_MASK) === m)
+    if (multiPVMove[i] === move)
       return 1;
   }
 
@@ -4405,107 +3800,6 @@ function rootIsExcluded (move) {
 
 let reportedMove = 0;  // the first move of the last pv sent
 
-//{{{  report
-
-function report (units, value, depth) {
-
-  reportedMove = rootNode.pvLen > 0 ? rootNode.pv[rootNode.pvLen-1] : 0;
-
-  let pvStr = 'pv';
-  for (let i=rootNode.pvLen-1; i >= 0; i--)
-    pvStr += ' ' + formatMove(rootNode.pv[i]);
-
-  const tim     = now() - statsStartTime;
-  const nps     = (statsNodes * 1000) / tim | 0;
-  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
-
-  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
-  const scoreStr = 'score ' + units + ' ' + value;
-  const hashStr  = 'hashfull ' + ttHashFull();
-
-  uciSend('info', depthStr, scoreStr, nodeStr, hashStr, pvStr);
-
-}
-
-//}}}
-//{{{  reportScore
-
-function reportScore (score, depth) {
-
-  if (Math.abs(score) > MINMATE) {
-
-    let mateScore = (MATE - Math.abs(score) + 1) / 2 | 0;
-    if (score < 0)
-      mateScore = -mateScore;
-
-    report('mate', mateScore, depth);
-
-  }
-
-  else {
-
-    report('cp', score, depth);
-
-  }
-
-}
-
-//}}}
-//{{{  reportMultiPV
-
-function reportMultiPV (depth) {
-
-  const tim     = now() - statsStartTime;
-  const nps     = (statsNodes * 1000) / tim | 0;
-  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
-
-  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
-  const hashStr  = 'hashfull ' + ttHashFull();
-
-  const n = Math.min(multiPV, multiPVNum);
-
-  for (let i = 0; i < n; i++) {
-
-    const pvLen = multiPVPvLen[i];
-    const pvOff = i * MAX_MOVES;
-    const s     = multiPVScore[i];
-
-    let pvStr = 'pv';
-    for (let j = pvLen - 1; j >= 0; j--)
-      pvStr += ' ' + formatMove(multiPVPv[pvOff + j]);
-
-    let scoreStr = '';
-    if (Math.abs(s) > MINMATE) {
-      let mateScore = (MATE - Math.abs(s) + 1) / 2 | 0;
-      if (s < 0)
-        mateScore = -mateScore;
-      scoreStr = 'score mate ' + mateScore;
-    }
-    else {
-      scoreStr = 'score cp ' + s;
-    }
-
-    uciSend('info', depthStr, 'multipv', (i + 1), scoreStr, nodeStr, hashStr, pvStr);
-  }
-}
-
-//}}}
-//{{{  collectPV
-
-function collectPV(node, move) {
-
-  const cNode = node.childNode;
-
-  node.pv.set(cNode.pv.subarray(0, cNode.pvLen), 0);
-
-  node.pvLen            = cNode.pvLen;
-  node.pv[node.pvLen++] = move;
-
-}
-
-//}}}
-
-//}}}
 //{{{  temperature
 //
 // With a temperature go() searches every root move as a multipv line and plays one of them at
@@ -4519,7 +3813,7 @@ let temperature = 0;  // centipawns
 
 // the lines of the last iteration to finish, so every move was searched to the same depth
 
-const temperatureMove  = new Uint32Array(MAX_LINES);
+const temperatureMove  = new Int32Array(MAX_LINES);
 const temperatureScore = new Int32Array(MAX_LINES);
 
 let temperatureNum = 0;
@@ -4566,14 +3860,98 @@ function temperaturePick () {
 
 //}}}
 //}}}
+
+//{{{  report
+
+function report (units, value, depth) {
+
+  reportedMove = pvLen[0] > 0 ? pv[0] : 0;
+
+  let pvStr = 'pv';
+  for (let i=0; i < pvLen[0]; i++)
+    pvStr += ' ' + formatMove(pv[i]);
+
+  const tim     = now() - statsStartTime;
+  const nps     = (statsNodes * 1000) / tim | 0;
+  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
+
+  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
+  const scoreStr = 'score ' + units + ' ' + value;
+  const hashStr  = 'hashfull ' + ttHashFull();
+
+  uciSend('info', depthStr, scoreStr, nodeStr, hashStr, pvStr);
+
+}
+
+//}}}
+//{{{  reportMultiPV
+
+function reportMultiPV (depth) {
+
+  const tim     = now() - statsStartTime;
+  const nps     = (statsNodes * 1000) / tim | 0;
+  const nodeStr = 'nodes ' + statsNodes + ' time ' + tim + ' nps ' + nps;
+
+  const depthStr = 'depth ' + depth + ' seldepth ' + statsSelDepth;
+  const hashStr  = 'hashfull ' + ttHashFull();
+
+  const n = Math.min(multiPV, multiPVNum);
+
+  for (let i = 0; i < n; i++) {
+
+    const s = multiPVScore[i];
+
+    let pvStr = 'pv';
+    for (let j = 0; j < multiPVPvLen[i]; j++)
+      pvStr += ' ' + formatMove(multiPVPv[i * MAX_PLY + j]);
+
+    let scoreStr = '';
+    if (Math.abs(s) > MINMATE) {
+      let mateScore = (MATE - Math.abs(s) + 1) / 2 | 0;
+      if (s < 0)
+        mateScore = -mateScore;
+      scoreStr = 'score mate ' + mateScore;
+    }
+    else {
+      scoreStr = 'score cp ' + s;
+    }
+
+    uciSend('info', depthStr, 'multipv', (i + 1), scoreStr, nodeStr, hashStr, pvStr);
+  }
+}
+
+//}}}
+//{{{  reportScore
+
+function reportScore (score, depth) {
+
+  if (Math.abs(score) > MINMATE) {
+
+    let mateScore = (MATE - Math.abs(score) + 1) / 2 | 0;
+    if (score < 0)
+      mateScore = -mateScore;
+
+    report('mate', mateScore, depth);
+
+  }
+
+  else {
+
+    report('cp', score, depth);
+
+  }
+
+}
+
+//}}}
+
+//}}}
 //{{{  go
 //
 // When canYield is set (commands from stdin/onmessage), go() yields to the
-// host after each rootSearch so stop/isready/quit can be picked up from
+// host after each search of the root so stop/isready/quit can be picked up from
 // the command queue. When not set (bench etc.) there are no awaits so go()
-// runs synchronously as before.
-//
-// go() is Ethereal shaped - ish - no code was copied - no licence worries for Lozza embedders.
+// runs synchronously.
 //
 
 async function go (maxPly, canYield) {
@@ -4584,15 +3962,16 @@ async function go (maxPly, canYield) {
   let score       = 0;
   let delta       = 0;
   let depth       = 0;
+  let onlyMove    = 0;  // the root has at most one legal move
   let tmMove      = 0;  // the best move of the last iteration
   let tmStable    = 0;  // and how many iterations it has been best for
 
   const numLines = temperature > 0 ? MAX_LINES : multiPV;
 
+  reportedMove    = 0;
   multiPVNum      = 0;
   temperatureNum  = 0;
   rootNumExcluded = 0;
-  rootNumLegal    = 0;
 
   for (let ply=1; ply <= maxPly; ply++) {
     //{{{  id
@@ -4600,13 +3979,13 @@ async function go (maxPly, canYield) {
     for (let pvIdx=0; pvIdx < numLines; pvIdx++) {
 
       // one line. slots 0..pvIdx-1 hold the lines found so far in this iteration and are
-      // excluded by rootSearch; slots pvIdx.. still hold the previous iteration's lines.
+      // left out by search(); slots pvIdx.. still hold the previous iteration's lines.
 
       rootNumExcluded = pvIdx;
 
       alpha = -INF;
       beta  = INF;
-      delta = 11;
+      delta = ASP_DELTA;
       depth = ply;
 
       if (ply >= 4 && pvIdx < multiPVNum) {
@@ -4617,9 +3996,11 @@ async function go (maxPly, canYield) {
       while (1) {
         //{{{  asp
 
-        score = rootSearch(rootNode, depth, bdTurn, alpha, beta);
+        statsRootDepth = depth;
 
-        if (statsTimeOut || rootNumLegal === 0)
+        score = search(0, depth, alpha, beta, 0);
+
+        if (statsTimeOut || statsRootMoves === 0)
           break;
 
         delta += delta/2 | 0;
@@ -4686,12 +4067,17 @@ async function go (maxPly, canYield) {
         //}}}
       }
 
-      if (statsTimeOut || rootNumLegal <= 1)
+      if (pvIdx === 0 && statsRootMoves <= 1)
+        onlyMove = 1;  // nothing to choose between, so don't waste any more time
+
+      if (statsTimeOut || statsRootMoves <= 1)
         break;  // out of time, or this line used the last legal move so there are no more lines
 
     }
 
-    if (statsTimeOut)
+    rootNumExcluded = 0;
+
+    if (statsTimeOut || onlyMove !== 0)
       break;
 
     if (temperature > 0)
@@ -4734,18 +4120,20 @@ async function go (maxPly, canYield) {
     //}}}
   }
 
+  rootNumExcluded = 0;
+
   //{{{  bm
   //
   // A move that became best in an iteration that then ran out of time has not
   // been reported yet. Report it so that the last PV starts with the bestmove.
   //
 
-  const pvMove = rootNode.pvLen > 0 ? rootNode.pv[rootNode.pvLen-1] : 0;
+  const pvMove = pvLen[0] > 0 ? pv[0] : 0;
 
   if (numLines === 1 && statsBestMove !== 0 && statsBestMove !== reportedMove && pvMove === statsBestMove)
     reportScore(statsBestScore, depth);
 
-  // multipv with nothing reported yet (a single legal move stops the search at ply 1)
+  // multipv with nothing reported yet (the search was stopped in the first iteration)
 
   if (numLines > 1 && multiPVNum === 0 && statsBestMove !== 0) {
     multiPVSet(0, statsBestMove, statsBestScore);
@@ -4771,482 +4159,90 @@ async function go (maxPly, canYield) {
   //}}}
 }
 
-
-//}}}
-//{{{  see
-//
-// Static exchange evaluation. see(move, threshold) is 1 if the captures that can follow
-// move on its to square leave the side moving at least threshold up, and 0 if not. Each
-// side takes with its least valuable piece and stops when taking again would lose. Pieces
-// lined up behind the ones used join in. Pins and checks are not looked at.
-//
-// The board is changed while the exchange is played out (pieces that take are lifted off
-// their squares so that the ones behind can be seen) and put back before returning.
-//
-
-const SEE_VALUE = new Int32Array([0, 100, 300, 300, 500, 900, 10000, 0]);  // by piece
-const SEE_RAYS  = new Int8Array([1, -1, 12, -12, 11, -11, 13, -13]);       // rook directions then bishop directions
-
-const seeFront = new Int32Array(8);   // the first piece (or the edge) out along each ray from the to square
-const seeGone  = new Int32Array(32);  // squares emptied during the exchange
-const seeWas   = new Int32Array(32);  // and what was on them
-
-let seeNumGone = 0;
-
-//{{{  seeAttacker
-//
-// The square of col's least valuable piece that attacks to, or 0.
-//
-
-function seeAttacker (to, col) {
-
-  const b = bdB;
-
-  //{{{  pawn
-
-  const pawn = PAWN | col;
-
-  if (col === WHITE) {
-    if (b[to+11] === pawn) return to + 11;
-    if (b[to+13] === pawn) return to + 13;
-  }
-  else {
-    if (b[to-11] === pawn) return to - 11;
-    if (b[to-13] === pawn) return to - 13;
-  }
-
-  //}}}
-  //{{{  knight
-
-  const knight = KNIGHT | col;
-
-  if (b[to-10] === knight) return to - 10;
-  if (b[to-23] === knight) return to - 23;
-  if (b[to-14] === knight) return to - 14;
-  if (b[to-25] === knight) return to - 25;
-  if (b[to+10] === knight) return to + 10;
-  if (b[to+23] === knight) return to + 23;
-  if (b[to+14] === knight) return to + 14;
-  if (b[to+25] === knight) return to + 25;
-
-  //}}}
-  //{{{  bishop, rook, queen
-
-  const bishop = BISHOP | col;
-
-  for (let r=4; r < 8; r++) {
-    if (b[seeFront[r]] === bishop)
-      return seeFront[r];
-  }
-
-  const rook = ROOK | col;
-
-  for (let r=0; r < 4; r++) {
-    if (b[seeFront[r]] === rook)
-      return seeFront[r];
-  }
-
-  const queen = QUEEN | col;
-
-  for (let r=0; r < 8; r++) {
-    if (b[seeFront[r]] === queen)
-      return seeFront[r];
-  }
-
-  //}}}
-  //{{{  king
-
-  const king = KING | col;
-
-  for (let r=0; r < 8; r++) {
-    if (b[to + SEE_RAYS[r]] === king)
-      return to + SEE_RAYS[r];
-  }
-
-  //}}}
-
-  return 0;
-
-}
-
-//}}}
-//{{{  seeLift
-//
-// Take the piece on sq off the board and let the piece behind it see the to square.
-//
-
-function seeLift (sq) {
-
-  const b = bdB;
-
-  seeGone[seeNumGone]  = sq;
-  seeWas[seeNumGone++] = b[sq];
-
-  b[sq] = 0;
-
-  for (let r=0; r < 8; r++) {
-    if (seeFront[r] === sq) {
-      const d = SEE_RAYS[r];
-      let next = sq + d;
-      while (b[next] === 0)
-        next += d;
-      seeFront[r] = next;
-    }
-  }
-
-}
-
-//}}}
-//{{{  see
-
-function see (move, threshold) {
-
-  if ((move & (MOVE_CASTLE_MASK | MOVE_PROMOTE_MASK | MOVE_EPTAKE_MASK)) !== 0)
-    return (threshold <= 0) | 0;
-
-  const b       = bdB;
-  const fr      = (move & MOVE_FR_MASK)    >>> MOVE_FR_BITS;
-  const to      = (move & MOVE_TO_MASK)    >>> MOVE_TO_BITS;
-  const frObj   = (move & MOVE_FROBJ_MASK) >>> MOVE_FROBJ_BITS;
-  const toPiece = ((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK;
-
-  // swap is what the side about to take would be down if it stopped now
-
-  let swap = SEE_VALUE[toPiece] - threshold;
-
-  if (swap < 0)
-    return 0;  // not enough even if the piece is not taken back
-
-  swap = SEE_VALUE[frObj & PIECE_MASK] - swap;
-
-  if (swap <= 0)
-    return 1;  // enough even if the piece is taken back for nothing
-
-  //{{{  play it out
-
-  for (let r=0; r < 8; r++)
-    seeFront[r] = 0;
-
-  seeNumGone = 0;
-  seeLift(fr);
-
-  for (let r=0; r < 8; r++) {
-    const d = SEE_RAYS[r];
-    let sq = to + d;
-    while (b[sq] === 0)
-      sq += d;
-    seeFront[r] = sq;
-  }
-
-  let col = frObj & COLOR_MASK;
-  let res = 1;
-
-  while (1) {
-
-    col ^= COLOR_MASK;
-
-    const sq = seeAttacker(to, col);
-
-    if (sq === 0)
-      break;
-
-    const piece = b[sq] & PIECE_MASK;
-
-    res ^= 1;
-
-    if (piece === KING) {
-      seeLift(sq);
-      if (seeAttacker(to, col ^ COLOR_MASK) !== 0)
-        res ^= 1;  // the king cannot take a defended piece
-      break;
-    }
-
-    swap = SEE_VALUE[piece] - swap;
-
-    if (swap < res)
-      break;
-
-    seeLift(sq);
-
-  }
-
-  for (let i=0; i < seeNumGone; i++)
-    b[seeGone[i]] = seeWas[i];
-
-  //}}}
-
-  return res;
-
-}
-
-//}}}
-
-//}}}
-//{{{  rootSearch
-
-function rootSearch (node, depth, turn, alpha, beta) {
-
-  //{{{  housekeeping
-
-  node.pvLen = 0;
-
-  statsRootDepth = depth;
-
-  if (node.childNode === null) {
-    statsTimeOut = 1;
-    return 0;
-  }
-
-  statsNodes++;
-
-  //}}}
-  //{{{  data
-
-  const nextTurn = turn ^ COLOR_MASK;
-  const oAlpha   = alpha;
-  const inCheck  = isKingAttacked(nextTurn);
-  const doLMR    = (depth >= 3) | 0;
-  const nodes0   = statsNodes;  // @i64
-  const pvFlag   = TT_PV;       // for ttPut(): the root is on the PV
-
-  let numLegalMoves = 0;
-  let numPrunes     = 0;
-  let move          = 0;
-  let bestMove      = 0;
-  let score         = 0;
-  let bestScore     = -INF;
-  let R             = 0;
-  let E             = 0;
-
-  //}}}
-
-  score        = ttGet(node, depth, alpha, beta);  // load hash move and hash eval
-  node.inCheck = inCheck;
-  const rawEv  = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
-  node.ev      = rawEv + corrGet(node, turn);            // see corrHist
-
-  cache(node);
-  genMoves(node, turn);
-
-  while ((move = getNextMove(node)) !== 0) {
-    //{{{  handle move
-
-    if (rootNumExcluded !== 0 && rootIsExcluded(move) !== 0)
-      continue;  // multipv: already a line in this iteration
-
-    makeMoveA(node, move);
-    ttPrefetch((loHash & ttMask) << TT_SHIFT);
-
-    //{{{  legal?
-
-    if ((move & MOVE_LEGAL_MASK) === 0 && isKingAttacked(nextTurn) !== 0) {
-
-      unmakeMove(node, move);
-      uncacheA(node);
-
-      continue;
-
-    }
-
-    //}}}
-
-    numLegalMoves++;
-    if (node.base <= BASE_PRUNABLE)
-      numPrunes++;
-
-    node.childNode.prevBase = contBase(move);
-
-    //{{{  report current move
-
-    if (statsNodes > 10000000)
-      uciSend('info currmove ' + formatMove(move) + ' currmovenumber ' + numLegalMoves);
-
-    //}}}
-    //{{{  extend/reduce
-
-    E = 0;
-    R = 0;
-
-    if (inCheck !== 0) {
-      E = 1;
-    }
-
-    else if (doLMR !== 0 && numLegalMoves > 4) {
-      R = LMR_LOOKUP[(depth << 8) + numPrunes];  // in 1/100 plies
-      if ((move & MOVE_NOISY_MASK) === 0)
-        R -= (Math.imul(getHistory(move, node.prevBase, prev2Base(node)), 100) / HISTORY_LMR_DIV) | 0;  // good history reduces less, bad more
-      R = Math.max((R / 100) | 0, 0);
-    }
-
-    //}}}
-
-    const nullWindow = (numLegalMoves > 1 || R) | 0;
-    const moveNodes0 = statsNodes;  // @i64
-
-    score = alpha;
-
-    if (nullWindow !== 0)
-      score = -search(node.childNode, depth+E-R-1, nextTurn, -alpha-1, -alpha, 1);
-
-    if (statsTimeOut === 0 && (nullWindow === 0 || score > alpha))
-      score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha, 0);
-
-    //{{{  unmake move
-
-    unmakeMove(node, move);
-    uncacheA(node);
-
-    //}}}
-
-    if (statsTimeOut !== 0)
-      return 0;
-
-    if (score > bestScore) {
-
-      bestScore = score;
-      bestMove  = move;
-
-      if (bestScore > alpha) {
-
-        //{{{  alpha raise
-
-        collectPV(node, move);
-
-        alpha = bestScore;
-
-        statsBestMove  = bestMove;
-        statsBestScore = bestScore;
-        statsBestNodes = statsNodes - moveNodes0;
-
-        //}}}
-
-        if (bestScore >= beta) {
-          //{{{  beta cutoff
-
-          addKiller(node, bestScore, bestMove);
-
-          if ((move & MOVE_NOISY_MASK) === 0)
-            updateHistory(node, depth, bestMove);
-
-          updateCaptHistory(node, depth, bestMove);
-
-          if (rootNumExcluded === 0)
-            ttPut(TT_BETA | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
-
-          return bestScore;
-
-          //}}}
-        }
-      }
-    }
-
-    if ((move & MOVE_NOISY_MASK) === 0)
-      node.quiets[node.numQuiets++] = move;
-    else
-      node.takes[node.numTakes++] = move;
-
-    //}}}
-  }
-
-  rootNumLegal   = numLegalMoves;
-  statsRootNodes = statsNodes - nodes0;
-
-  if (rootNumExcluded !== 0)
-    return bestScore;  // multipv - a restricted move set, so not the position's score; keep it out of the tt
-
-  //{{{  special cases for numLegal
-
-  if (numLegalMoves === 1)
-    statsTimeOut = 1;  // only one legal move so don't waste any more time
-
-  if (numLegalMoves === 0) {
-    statsTimeOut = 1;  // silly position
-    statsBestMove = 0;
-    statsBestScore = 0;
-  }
-
-  //}}}
-  //{{{  update tt and return
-
-  if (bestScore > oAlpha) {
-    ttPut(TT_EXACT | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
-    return bestScore;
-  }
-
-  else {
-    ttPut(TT_ALPHA | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
-    return bestScore;
-  }
-
-  //}}}
-
-}
-
 //}}}
 //{{{  search
 //
 // cutNode is 1 when the node is expected to fail high: it is searched with a null window and its
 // parent is not (so the first move of a cut node leads to a node where all moves should fail, and
 // so on down), or it is being searched to a reduced depth to see if it is worth a proper look.
+// The root is the node at base 0.
 //
 
-function search (node, depth, turn, alpha, beta, cutNode) {
+function search (base, depth, alpha, beta, cutNode) {
+
+  const ply = base >>> POS_BITS;
 
   //{{{  housekeeping
 
-  node.pvLen = 0;
+  pvLen[ply] = 0;
 
-  if (node.childNode === null) {
-    statsTimeOut = 1;
-    return 0;
-  }
-
-  checkTime();
   if (statsTimeOut !== 0)
     return 0;
 
-  if (node.ply > statsSelDepth)
-    statsSelDepth = node.ply;
+  if (ply > statsSelDepth)
+    statsSelDepth = ply;
+
+  if (ply >= MAX_PLY - 2)
+    return evaluate(base);
 
   //}}}
 
-  const nextTurn = turn ^ COLOR_MASK;
-  const pvNode   = (beta !== (alpha + 1)) | 0;
+  const pvNode = (beta !== (alpha + 1)) | 0;
+  const c      = base + POS_SIZE;
+  const g      = ply * G_SIZE;
+  const us     = pos[base + P_TURN];
 
-  //{{{  mate distance pruning
+  if (ply > 0) {
 
-  const matingValue1 = MATE - node.ply;
+    //{{{  mate distance pruning
 
-  if (matingValue1 < beta) {
-     beta = matingValue1;
-     if (alpha >= matingValue1)
-       return matingValue1;
+    const matingValue1 = MATE - ply;
+
+    if (matingValue1 < beta) {
+       beta = matingValue1;
+       if (alpha >= matingValue1)
+         return matingValue1;
+    }
+
+    const matingValue2 = -MATE + ply;
+
+    if (matingValue2 > alpha) {
+       alpha = matingValue2;
+       if (beta <= matingValue2)
+         return matingValue2;
+    }
+
+    //}}}
+    //{{{  draw
+
+    if (isDraw(base) !== 0)
+      return 0;
+
+    //}}}
+
   }
 
-  const matingValue2 = -MATE + node.ply;
+  genPrep(base, g);
 
-  if (matingValue2 > alpha) {
-     alpha = matingValue2;
-     if (beta <= matingValue2)
-       return matingValue2;
-  }
-
-  //}}}
-  //{{{  draw
-
-  if (isDraw() !== 0)
-    return 0;
-
-  //}}}
-
-  const inCheck = isKingAttacked(nextTurn);
+  const inCheck = (ginfo[g + G_CHECKS] !== 0) | 0;
 
   //{{{  horizon
 
   if (inCheck === 0 && depth <= 0)
-    return qSearch(node, -1, turn, alpha, beta);
+    return qSearch(base, alpha, beta, 1);
 
-  depth = Math.max(depth,0);
+  depth = Math.max(depth, 0);
+
+  //}}}
+  //{{{  count the node, look at the clock
+
+  statsNodes++;
+
+  if ((statsNodes & 1023) === 0) {
+    checkTime();
+    if (statsTimeOut !== 0)
+      return 0;
+  }
 
   //}}}
 
@@ -5257,112 +4253,112 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   // A singular search (see below) leaves out one move, so it cannot use or store the hash score.
   //
 
-  score = ttGet(node, depth, alpha, beta);  // sets/clears node.hashMove and node.hashEval
+  const slot = ttGet(base);
+  const excl = excluded[ply];
 
-  const excluded = node.excluded;
+  let ttMove  = 0;
+  let ttValue = 0;
+  let ttDepth = -1;
+  let ttType  = 0;
+  let ttPv    = pvNode;  // on a PV now or in an earlier search
+  let rawEv   = 0;
 
-  if (pvNode === 0 && score !== TTSCORE_UNKNOWN && excluded === 0)
-    return score;
+  if (slot >= 0) {
+
+    const info = tt[slot+3];
+
+    ttMove  = tt[slot+1];
+    ttValue = ttScore(slot, ply);
+    ttDepth = info & 0xFF;
+    ttType  = (info >>> 8) & 3;
+    ttPv   |= (info >>> 10) & 1;
+    rawEv   = (tt[slot+2] << 16) >> 16;
+
+    if (pvNode === 0 && excl === 0 && ttDepth >= depth && (ttType === TT_EXACT || (ttType === TT_ALPHA && ttValue <= alpha) || (ttType === TT_BETA && ttValue >= beta)))
+      return ttValue;
+
+    if (ttMove !== 0 && isLegal(base, g, ttMove) === 0)
+      ttMove = 0;
+
+  }
+
+  else
+    rawEv = evaluate(base);
 
   //}}}
 
-  const ttPv   = (pvNode !== 0 || node.hashPv !== 0) | 0;  // on a PV now or in an earlier search
-  const pvFlag = Math.imul(ttPv, TT_PV);                   // for ttPut(): keep it in the hash table
-  const doBeta = ((pvNode === 0 && inCheck === 0 && beta < MINMATE && excluded === 0)) | 0;
+  const r1 = contRow(base);
+  const r2 = (ply > 0) ? contRow(base - POS_SIZE) : CONT_NONE;
 
-  let R = 0;
-  let E = 0;
+  corrKeys(base);
 
-  const ttHit = (node.hashEval !== INF) | 0;  // the other hash fields of the node are only set on a hit
-  const rawEv = ttHit !== 0 ? node.hashEval : evaluate(node, turn);
-  const ev    = rawEv + corrGet(node, turn);  // see corrHist; the hash table keeps rawEv
+  const k0 = corrK0;
+  const k1 = corrK1;
+  const k2 = corrK2;
+
+  const pvFlag = Math.imul(ttPv, TT_PV);  // for ttPut(): keep it in the hash table
+  const doBeta = ((pvNode === 0 && inCheck === 0 && beta < MINMATE && excl === 0)) | 0;
+  const ev     = rawEv + corrGet(r1, r2);  // see corrhist; the hash table keeps rawEv
+
+  pos[base + P_EV] = ev;
 
   //{{{  ttEv
   //
   // A hash score from a search is a better guess than the eval when its bound is on the right
-  // side of it. ttEv is used in the pruning tests; ev stays the eval for improving and corrHist.
+  // side of it. ttEv is used in the pruning tests; ev stays the eval for improving and corrhist.
   //
 
   let ttEv = ev;
 
-  if (ttHit !== 0 && excluded === 0 && Math.abs(node.hashScore) < MINMATE) {
-    if (node.hashType === TT_EXACT || (node.hashType === TT_BETA && node.hashScore > ev) || (node.hashType === TT_ALPHA && node.hashScore < ev))
-      ttEv = node.hashScore;
+  if (slot >= 0 && excl === 0 && Math.abs(ttValue) < MINMATE) {
+    if (ttType === TT_EXACT || (ttType === TT_BETA && ttValue > ev) || (ttType === TT_ALPHA && ttValue < ev))
+      ttEv = ttValue;
   }
 
   //}}}
+
   //{{{  improving
 
-  var improving = 0;
+  let improving = 0;
 
-  if (inCheck === 0) {
-    const n2 = node.grandparentNode;
-    if (n2 !== null) {
-      if (n2.inCheck === 0 && ev > n2.ev)
+  if (inCheck === 0 && ply >= 2) {
+    if (ginfo[g - 2 * G_SIZE + G_CHECKS] === 0) {
+      if (ev > pos[base - 2 * POS_SIZE + P_EV])
         improving = 1;
-      else if (n2.inCheck !== 0) {
-        const n4 = n2.grandparentNode;
-        if (n4 !== null && n4.inCheck === 0 && ev > n4.ev)
-          improving = 1;
-      }
     }
+    else if (ply >= 4 && ginfo[g - 4 * G_SIZE + G_CHECKS] === 0 && ev > pos[base - 4 * POS_SIZE + P_EV])
+      improving = 1;
   }
 
   //}}}
   //{{{  beta prune
 
-  if (doBeta !== 0 && depth <= 8 && (ttEv - Math.imul(depth, 59)) >= (beta - Math.imul(improving, 48)))
+  if (doBeta !== 0 && depth <= RFP_DEPTH && (ttEv - Math.imul(depth, RFP_MARGIN)) >= (beta - Math.imul(improving, RFP_IMP)))
     return ttEv;
 
   //}}}
-  //{{{  alpha prune
-
-  // hack if (pvNode == 0 && inCheck === 0 && alpha > -MINMATE && depth <= 4 && (ev + 900 * depth) <= alpha) {
-    //const qs = qSearch(node, -1, turn, alpha, alpha + 1);
-    //if (qs <= alpha) {
-      //return qs;
-    //}
-  //}
-
-  //}}}
-
-  node.inCheck = inCheck;
-  node.ev      = ev;
-
-  cache(node);
-
   //{{{  NMP
 
   // not with only king and pawns: passing is then often the best move there is (zugzwang)
 
-  const pieces = turn === WHITE ? wCount - wCounts[PAWN] : bCount - bCounts[PAWN];  // king included
+  const pieces = (pos[base + P_OCC + (us << 1)]     & ~(pos[base + P_PIECE]     | pos[base + P_PIECE + 10]))
+               | (pos[base + P_OCC + (us << 1) + 1] & ~(pos[base + P_PIECE + 1] | pos[base + P_PIECE + 11]));
 
-  if (doBeta !== 0 && depth > 2 && ttEv > beta && pieces > 1) {
+  if (doBeta !== 0 && depth > 2 && ttEv > beta && pieces !== 0) {
 
     // the first part is in 1/64 plies: more when improving and at depth. then more when well above beta
 
-    R = ((182 + Math.imul(improving, 44) + Math.imul(depth, 15)) >> 6) + Math.min(((ttEv - beta) / 166) | 0, 3);
+    const R = ((NMP_BASE + Math.imul(improving, NMP_IMP) + Math.imul(depth, NMP_DEPTH)) >> 6) + Math.min(((ttEv - beta) / NMP_EVAL_DIV) | 0, 3);
 
-    loHash ^= loEP[bdEp];
-    hiHash ^= hiEP[bdEp];
+    makeNull(base);
 
-    bdEp = 0;
+    repLo[repBase + ply + 1] = pos[c + P_KEY];
+    repHi[repBase + ply + 1] = pos[c + P_KEY + 1];
 
-    loHash ^= loEP[bdEp];
-    hiHash ^= hiEP[bdEp];
+    score = -search(c, depth-R-1, -beta, -beta+1, 0);
 
-    loHash ^= loTurn;
-    hiHash ^= hiTurn;
-
-    repLo = repHi;
-
-    node.childNode.prevBase = CONT_NONE;
-    node.childNode.ueType   = UE_COPY;  // same pieces, so the child inherits our accumulators
-    node.childNode.accDirty = 1;
-
-    score = -search(node.childNode, depth-R-1, nextTurn, -beta, -beta+1, 0);
-
-    uncacheA(node);
+    if (statsTimeOut !== 0)
+      return 0;
 
     if (score >= beta) {
       if (score > MINMATE)
@@ -5370,25 +4366,12 @@ function search (node, depth, turn, alpha, beta, cutNode) {
       return score;
     }
 
-    if (statsTimeOut !== 0)
-      return 0;
   }
 
   //}}}
-
   const oAlpha = alpha;
-  const doFP   = (inCheck === 0 && depth <= 6) | 0;
-  const doLMR  = (inCheck === 0 && depth >= 3) | 0;
-  const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= 2) | 0;
-  const doSEE  = (inCheck === 0 && depth <= SEE_PRUNE_DEPTH) | 0;
-  const doHP   = (inCheck === 0 && depth <= HISTORY_PRUNE_DEPTH) | 0;
-  const doIIR  = (node.hashMove === 0 && depth > 3 && (pvNode !== 0 || cutNode !== 0)) | 0;
 
-  let bestScore     = -INF;
-  let move          = 0;
-  let bestMove      = 0;
-  let numLegalMoves = 0;
-  let numPrunes     = 0;
+  let move = 0;
 
   //{{{  ProbCut
   //
@@ -5399,38 +4382,31 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
   const pcBeta = beta + PROBCUT_MARGIN;
 
-  if (doBeta !== 0 && depth >= PROBCUT_DEPTH && beta > -MINMATE && (node.hashMove === 0 || node.hashDepth < depth - 3 || node.hashScore >= pcBeta)) {
+  if (doBeta !== 0 && depth >= PROBCUT_DEPTH && beta > -MINMATE && (ttMove === 0 || ttDepth < depth - 3 || ttValue >= pcBeta)) {
 
-    genQMoves(node, turn);
+    pickInit(ply, ((ttMove & M_NOISY) !== 0) ? ttMove : 0, 1, r1, r2);
 
-    while ((move = getNextMove(node)) !== 0) {
+    while ((move = pickNext(base, ply)) !== 0) {
 
-      if (see(move, pcBeta - ev) === 0)
+      if (see(base, move, pcBeta - ev) === 0)
         continue;
 
-      makeMoveA(node, move);
+      makeMove(base, move);
+      ttPrefetch((pos[c + P_KEY] & ttMask) << TT_SHIFT);
 
-      if (isKingAttacked(nextTurn) !== 0) {
-        unmakeMove(node, move);
-        uncacheA(node);
-        continue;
-      }
+      repLo[repBase + ply + 1] = pos[c + P_KEY];
+      repHi[repBase + ply + 1] = pos[c + P_KEY + 1];
 
-      node.childNode.prevBase = contBase(move);
-
-      score = -qSearch(node.childNode, -1, nextTurn, -pcBeta, -pcBeta+1);
+      score = -qSearch(c, -pcBeta, -pcBeta+1, 0);
 
       if (score >= pcBeta)
-        score = -search(node.childNode, depth-4, nextTurn, -pcBeta, -pcBeta+1, (cutNode === 0) | 0);
-
-      unmakeMove(node, move);
-      uncacheA(node);
+        score = -search(c, depth-4, -pcBeta, -pcBeta+1, (cutNode === 0) | 0);
 
       if (statsTimeOut !== 0)
         return 0;
 
       if (score >= pcBeta) {
-        ttPut(TT_BETA | pvFlag, depth-3, score, move, node.ply, alpha, beta, rawEv);
+        ttPut(base, TT_BETA | pvFlag, depth-3, score, move, ply, rawEv);
         return score;
       }
 
@@ -5444,11 +4420,8 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   // https://www.talkchess.com/forum3/viewtopic.php?f=7&t=74769
   //
 
-  if (doIIR !== 0) {
-
+  if (ply > 0 && ttMove === 0 && depth > 3 && (pvNode !== 0 || cutNode !== 0))
     depth -= 1;
-
-  }
 
   //}}}
   //{{{  SE
@@ -5463,21 +4436,19 @@ function search (node, depth, turn, alpha, beta, cutNode) {
   let singular  = 0;
   let singularE = 1;
 
-  if (depth >= SE_DEPTH && excluded === 0 && node.hashMove !== 0 && node.hashDepth >= depth - 3 && node.hashType !== TT_ALPHA && Math.abs(node.hashScore) < MINMATE && node.ply < Math.imul(statsRootDepth, 2)) {
+  if (ply > 0 && depth >= SE_DEPTH && excl === 0 && ttMove !== 0 && ttDepth >= depth - 3 && ttType !== TT_ALPHA && Math.abs(ttValue) < MINMATE && ply < Math.imul(statsRootDepth, 2)) {
 
-    const sMove = node.hashMove;
-    const sBeta = node.hashScore - (depth >> 1);
+    const sBeta = ttValue - (Math.imul(depth, SE_MARGIN) >> 4);
 
-    node.excluded = sMove;
-    score = search(node, (depth - 1) >> 1, turn, sBeta - 1, sBeta, cutNode);
-    node.excluded = 0;
-    node.hashMove = sMove;
+    excluded[ply] = ttMove;
+    score = search(base, (depth - 1) >> 1, sBeta - 1, sBeta, cutNode);
+    excluded[ply] = 0;
 
     if (statsTimeOut !== 0)
       return 0;
 
     if (score < sBeta) {
-      singular = sMove;
+      singular = ttMove;
       if (pvNode === 0 && score < sBeta - SE_DOUBLE)
         singularE = 2;
     }
@@ -5485,46 +4456,73 @@ function search (node, depth, turn, alpha, beta, cutNode) {
     else if (sBeta >= beta)
       return sBeta;
 
+    pos[base + P_EV] = ev;  // the singular search wrote the same value, but be sure
+
   }
 
   //}}}
 
-  genMoves(node, turn);
+  const nodes0 = statsNodes;  // @i64
+  const doFP   = (ply > 0 && inCheck === 0 && depth <= FP_DEPTH) | 0;
+  const doLMR  = (inCheck === 0 && depth >= 3) | 0;
+  const doLMP  = (pvNode === 0 && inCheck === 0 && depth <= LMP_DEPTH) | 0;
+  const doSEE  = (ply > 0 && inCheck === 0 && depth <= SEE_PRUNE_DEPTH) | 0;
+  const doHP   = (ply > 0 && inCheck === 0 && depth <= HISTORY_PRUNE_DEPTH) | 0;
+  const p      = ply * PK_SIZE;
+  const t      = ply * MAX_MOVES;
 
-  statsNodes++;
+  let bestScore = -INF;
+  let bestMove  = 0;
+  let bestNodes = 0;  // @i64
+  let numMoves  = 0;  // moves searched
+  let numLate   = 0;  // those of them that came from the ranked quiet moves
+  let numTried  = 0;  // quiet moves searched
+  let numNoisy  = 0;  // noisy moves searched
+  let E         = 0;
+  let R         = 0;
 
-  while ((move = getNextMove(node)) !== 0) {
+  const partial = (ply === 0 && rootNumExcluded !== 0) | 0;  // multipv: the root less the lines found, so keep the result out of the hash table
+
+  pickInit(ply, ttMove, 0, r1, r2);
+
+  while ((move = pickNext(base, ply)) !== 0) {
     //{{{  handle move
 
-    if (excluded !== 0 && (move & MOVE_CLEAN_MASK) === excluded)
+    if (move === excl)
       continue;
+
+    if (partial !== 0 && rootIsExcluded(move) !== 0)
+      continue;  // multipv: already a line in this iteration
+
+    const quiet = ((move & M_NOISY) === 0) | 0;
+    const late  = (pk[p + PK_STAGE] === ST_QUIET) | 0;  // a ranked quiet move, not the hash move or a killer
 
     //{{{  prune
 
-    const prune = (numLegalMoves > 0 && node.base <= BASE_PRUNABLE && alpha > -MINMATE) | 0;
+    const prune = (numMoves > 0 && late !== 0 && alpha > -MINMATE) | 0;
 
-    if (doLMP !== 0 && prune !== 0 && numPrunes > Math.imul(depth, 3))
+    if (doLMP !== 0 && prune !== 0 && numLate > Math.imul(depth, LMP_MUL))
       continue;
 
-    if (doFP !== 0 && prune !== 0 && (ttEv + Math.imul(depth, 121)) < alpha) {
-      bestScore = Math.max(bestScore, ttEv + Math.imul(depth, 121));  // fail soft: the most the move is taken to be worth
+    if (doFP !== 0 && prune !== 0 && (ttEv + Math.imul(depth, FP_MARGIN)) < alpha) {
+      bestScore = Math.max(bestScore, ttEv + Math.imul(depth, FP_MARGIN));  // fail soft: the most the move is taken to be worth
       continue;
     }
 
-    if (doHP !== 0 && prune !== 0 && getHistory(move, node.prevBase, prev2Base(node)) < -Math.imul(depth, HISTORY_PRUNE_MARGIN))
+    if (doHP !== 0 && prune !== 0 && getHistory(us, move, r1, r2) < -Math.imul(depth, HISTORY_PRUNE_MARGIN))
       continue;
 
     // moves that lose material: quiet moves to squares where the piece can be won, and the bad captures
 
-    if (doSEE !== 0 && numLegalMoves > 0 && alpha > -MINMATE) {
+    if (doSEE !== 0 && numMoves > 0 && alpha > -MINMATE) {
 
-      if (node.base <= BASE_PRUNABLE) {
-        if (see(move, -Math.imul(depth, SEE_QUIET_MARGIN)) === 0)
+      if (late !== 0) {
+        if (see(base, move, -Math.imul(depth, SEE_QUIET_MARGIN)) === 0)
           continue;
       }
 
-      else if (node.base >= BASE_BADTAKES && node.base < BASE_CASTLING) {
-        if (see(move, -Math.imul(Math.imul(depth, depth), SEE_NOISY_MARGIN)) === 0)
+      else if (pk[p + PK_STAGE] === ST_BAD) {
+        if (see(base, move, -Math.imul(Math.imul(depth, depth), SEE_NOISY_MARGIN)) === 0)
           continue;
       }
 
@@ -5532,68 +4530,52 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
     //}}}
 
-    makeMoveA(node, move);
-    ttPrefetch((loHash & ttMask) << TT_SHIFT);
+    const moveNodes0 = statsNodes;  // @i64
 
-    //{{{  legal?
+    makeMove(base, move);
+    ttPrefetch((pos[c + P_KEY] & ttMask) << TT_SHIFT);
 
-    if ((move & MOVE_LEGAL_MASK) === 0 && isKingAttacked(nextTurn) !== 0) {
+    repLo[repBase + ply + 1] = pos[c + P_KEY];
+    repHi[repBase + ply + 1] = pos[c + P_KEY + 1];
 
-      unmakeMove(node, move);
-      uncacheA(node);
-
-      continue;
-
-    }
-
-    //}}}
-
-    numLegalMoves++;
-    if (node.base <= BASE_PRUNABLE)
-      numPrunes++;
-
-    node.childNode.prevBase = contBase(move);
+    numMoves++;
+    numLate += late;
 
     //{{{  extend/reduce
 
     E = 0;
     R = 0;
 
-    if (inCheck !== 0 && (pvNode !== 0 || depth < 5)) {
+    if (inCheck !== 0 && (ply === 0 || pvNode !== 0 || depth < 5)) {
       E = 1;
     }
 
-    else if (doLMR !== 0 && numLegalMoves > 4) {
-      R = LMR_LOOKUP[(depth << 8) + numPrunes];  // in 1/100 plies
-      if ((move & MOVE_NOISY_MASK) === 0)
-        R -= (Math.imul(getHistory(move, node.prevBase, prev2Base(node)), 100) / HISTORY_LMR_DIV) | 0;  // good history reduces less, bad more
-      R += Math.imul(cutNode, LMR_CUT);  // the move is not expected to matter
-      R -= Math.imul(ttPv, LMR_PV);
-      R -= Math.imul(improving, LMR_IMP);
+    else if (doLMR !== 0 && numMoves > 4) {
+      R = LMR_LOOKUP[(depth << 8) + numLate];  // in 1/100 plies
+      if (quiet !== 0)
+        R -= (Math.imul(getHistory(us, move, r1, r2), 100) / HISTORY_LMR_DIV) | 0;  // good history reduces less, bad more
+      if (ply > 0) {
+        R += Math.imul(cutNode, LMR_CUT);  // the move is not expected to matter
+        R -= Math.imul(ttPv, LMR_PV);
+        R -= Math.imul(improving, LMR_IMP);
+      }
       R = Math.max((R / 100) | 0, 0);
     }
 
-    if (singular !== 0 && (move & MOVE_CLEAN_MASK) === singular)
+    if (singular !== 0 && move === singular)
       E = singularE;
 
     //}}}
 
-    const nullWindow = ((pvNode !== 0 && numLegalMoves > 1) || R) | 0;
+    const nullWindow = ((pvNode !== 0 && numMoves > 1) || R) | 0;
 
     score = alpha;
 
     if (nullWindow !== 0)
-      score = -search(node.childNode, depth+E-R-1, nextTurn, -alpha-1, -alpha, (R !== 0 || cutNode === 0) | 0);
+      score = -search(c, depth+E-R-1, -alpha-1, -alpha, (R !== 0 || cutNode === 0) | 0);
 
     if (statsTimeOut === 0 && (nullWindow === 0 || score > alpha))
-      score = -search(node.childNode, depth+E-1, nextTurn, -beta, -alpha, (pvNode === 0 && cutNode === 0) | 0);
-
-    //{{{  unmake move
-
-    unmakeMove(node, move);
-    uncacheA(node);
-
-    //}}}
+      score = -search(c, depth+E-1, -beta, -alpha, (pvNode === 0 && cutNode === 0) | 0);
 
     if (statsTimeOut !== 0)
       return 0;
@@ -5607,8 +4589,25 @@ function search (node, depth, turn, alpha, beta, cutNode) {
 
         //{{{  alpha raise
 
-        if (pvNode !== 0)
-          collectPV(node, move);
+        if (pvNode !== 0) {
+
+          const n = pvLen[ply + 1];
+          const a = ply * MAX_PLY;
+
+          pv[a] = move;
+
+          for (let i = 0; i < n; i++)
+            pv[a + 1 + i] = pv[a + MAX_PLY + i];
+
+          pvLen[ply] = n + 1;
+
+        }
+
+        if (ply === 0) {
+          statsBestMove  = move;
+          statsBestScore = score;
+          bestNodes      = statsNodes - moveNodes0;
+        }
 
         alpha = bestScore;
 
@@ -5617,17 +4616,15 @@ function search (node, depth, turn, alpha, beta, cutNode) {
         if (bestScore >= beta) {
           //{{{  beta cutoff
 
-          addKiller(node, bestScore, bestMove);
+          if (quiet !== 0)
+            updateHistory(us, ply, depth, bestMove, numTried, r1, r2);
 
-          if ((move & MOVE_NOISY_MASK) === 0)
-            updateHistory(node, depth, bestMove);
+          updateCaptHistory(us, ply, depth, bestMove, numNoisy);
 
-          updateCaptHistory(node, depth, bestMove);
-
-          if (excluded === 0) {
-            ttPut(TT_BETA | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
-            if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && bestScore > ev && bestScore < MINMATE)
-              corrUpdate(node, turn, depth, bestScore - ev);
+          if (excl === 0 && partial === 0) {
+            ttPut(base, TT_BETA | pvFlag, depth, bestScore, bestMove, ply, rawEv);
+            if (inCheck === 0 && quiet !== 0 && bestScore > ev && bestScore < MINMATE)
+              corrUpdate(k0, k1, k2, r1, r2, depth, bestScore - ev);
           }
 
           return bestScore;
@@ -5637,117 +4634,154 @@ function search (node, depth, turn, alpha, beta, cutNode) {
       }
     }
 
-    if ((move & MOVE_NOISY_MASK) === 0)
-      node.quiets[node.numQuiets++] = move;
+    if (quiet !== 0)
+      tried[t + numTried++] = move;
     else
-      node.takes[node.numTakes++] = move;
+      triedNoisy[t + numNoisy++] = move;
 
     //}}}
   }
 
+  if (ply === 0) {
+    statsRootMoves = numMoves;
+    statsRootNodes = statsNodes - nodes0;
+    statsBestNodes = bestNodes;
+  }
+
   //{{{  mate/stalemate
 
-  if (numLegalMoves === 0) {
+  if (numMoves === 0) {
 
-    if (excluded !== 0)
+    if (excl !== 0)
       return alpha;  // the left out move is the only legal one
 
-    if (inCheck !== 0) {
-      //ttPut(TT_EXACT, depth, -MATE + node.ply, 0, node.ply, alpha, beta, ev);
-      return -MATE + node.ply;
-    }
+    if (inCheck !== 0)
+      return -MATE + ply;
 
-    else {
-      //ttPut(TT_EXACT, depth, 0, 0, node.ply, alpha, beta, ev);
-      return 0;
-    }
+    return 0;
 
   }
 
   //}}}
 
-  if (excluded !== 0)
+  if (excl !== 0 || partial !== 0)
     return bestScore;
 
   // The search score says how wrong the static eval was, unless the best move wins
   // material or the score is only a bound on the wrong side of the eval.
 
   if (bestScore > oAlpha) {
-    ttPut(TT_EXACT | pvFlag, depth, bestScore, bestMove, node.ply, alpha, beta, rawEv);
-    if (inCheck === 0 && (bestMove & MOVE_NOISY_MASK) === 0 && Math.abs(bestScore) < MINMATE)
-      corrUpdate(node, turn, depth, bestScore - ev);
-    return bestScore;
+    ttPut(base, TT_EXACT | pvFlag, depth, bestScore, bestMove, ply, rawEv);
+    if (inCheck === 0 && (bestMove & M_NOISY) === 0 && Math.abs(bestScore) < MINMATE)
+      corrUpdate(k0, k1, k2, r1, r2, depth, bestScore - ev);
   }
   else {
-    ttPut(TT_ALPHA | pvFlag, depth, bestScore, 0, node.ply, alpha, beta, rawEv);  // no move beat alpha, so there is none worth trying first
+    ttPut(base, TT_ALPHA | pvFlag, depth, bestScore, 0, ply, rawEv);  // no move beat alpha, so there is none worth trying first
     if (inCheck === 0 && bestScore < ev && bestScore > -MINMATE)
-      corrUpdate(node, turn, depth, bestScore - ev);
-    return bestScore;
+      corrUpdate(k0, k1, k2, r1, r2, depth, bestScore - ev);
   }
+
+  return bestScore;
 
 }
 
 //}}}
-//{{{  qsearch
+//{{{  qSearch
+//
+// Noisy moves only. prepped is 1 when genPrep() has been called for the ply.
+//
 
-function qSearch (node, depth, turn, alpha, beta) {
+function qSearch (base, alpha, beta, prepped) {
+
+  const ply = base >>> POS_BITS;
 
   //{{{  housekeeping
 
-  node.pvLen = 0;
+  pvLen[ply] = 0;
 
-  if (node.ply > statsSelDepth)
-    statsSelDepth = node.ply;
+  if (ply > statsSelDepth)
+    statsSelDepth = ply;
 
-  if (node.childNode === null)
-    return evaluate(node, turn);
+  if (ply >= MAX_PLY - 2)
+    return evaluate(base);
+
+  statsNodes++;
+
+  if ((statsNodes & 1023) === 0)
+    checkTime();
+
+  if (statsTimeOut !== 0)
+    return 0;
 
   //}}}
-
-  const nextTurn = turn ^ COLOR_MASK;
-
   //{{{  draw
 
-  if (isDraw() !== 0)
+  if (isDraw(base) !== 0)
     return 0;
 
   //}}}
   //{{{  check tt
 
-  let score = ttGet(node, 0, alpha, beta);  // sets/clears node.hashMove and node.hashEval
+  const slot = ttGet(base);
 
-  if (score !== TTSCORE_UNKNOWN)
-    return score;
+  let ttMove = 0;
+  let pvFlag = 0;
+  let rawEv  = 0;
+
+  if (slot >= 0) {
+
+    const info    = tt[slot+3];
+    const ttValue = ttScore(slot, ply);
+    const ttType  = (info >>> 8) & 3;
+
+    if (ttType === TT_EXACT || (ttType === TT_ALPHA && ttValue <= alpha) || (ttType === TT_BETA && ttValue >= beta))
+      return ttValue;
+
+    ttMove = tt[slot+1];
+    pvFlag = (info >>> 8) & TT_PV;
+    rawEv  = (tt[slot+2] << 16) >> 16;
+
+  }
+
+  else
+    rawEv = evaluate(base);
 
   //}}}
 
-  const rawEv = node.hashEval !== INF ? node.hashEval : evaluate(node, turn);
-  const ev    = rawEv + corrGet(node, turn);  // see corrHist; the hash table keeps rawEv
+  const r1 = contRow(base);
+  const r2 = (ply > 0) ? contRow(base - POS_SIZE) : CONT_NONE;
+
+  corrKeys(base);
+
+  const ev = rawEv + corrGet(r1, r2);  // see corrhist; the hash table keeps rawEv
 
   if (ev >= beta)
     return ev;
   if (ev >= alpha)
     alpha = ev;
 
+  const c = base + POS_SIZE;
+  const g = ply * G_SIZE;
+
+  if (prepped === 0)
+    genPrep(base, g);
+
+  if ((ttMove & M_NOISY) === 0 || isLegal(base, g, ttMove) === 0)
+    ttMove = 0;
+
   let bestScore = ev;  // fail soft: the best of standing pat and the captures, which may be below alpha
+  let score     = 0;
+  let move      = 0;
 
-  node.inCheck = 0;  // but not used
+  pickInit(ply, ttMove, 1, r1, r2);
 
-  cache(node);
-  genQMoves(node, turn);
-
-  statsNodes++;
-
-  let numLegalMoves = 0;
-  let move          = 0;
-
-  while ((move = getNextMove(node)) !== 0) {
+  while ((move = pickNext(base, ply)) !== 0) {
     //{{{  handle move
 
     //{{{  prune
 
-    if ((wCount + bCount) > 6 && (move & MOVE_SPECIAL_MASK) === 0) {
-      const most = ev + 190 + MATERIAL[((move & MOVE_TOOBJ_MASK) >>> MOVE_TOOBJ_BITS) & PIECE_MASK];  // the most the capture is taken to be worth
+    if (pos[base + P_COUNT] > 6 && (move & (M_EP | (7 << M_PROMO))) === 0) {
+      const most = ev + QS_DELTA + MATERIAL[(move >>> M_VICTIM) & 7];  // the most the capture is taken to be worth
       if (most < alpha) {
         bestScore = Math.max(bestScore, most);
         continue;
@@ -5756,33 +4790,16 @@ function qSearch (node, depth, turn, alpha, beta) {
 
     //}}}
 
-    makeMoveA(node, move);
-    ttPrefetch((loHash & ttMask) << TT_SHIFT);
+    makeMove(base, move);
+    ttPrefetch((pos[c + P_KEY] & ttMask) << TT_SHIFT);
 
-    //{{{  legal?
+    repLo[repBase + ply + 1] = pos[c + P_KEY];
+    repHi[repBase + ply + 1] = pos[c + P_KEY + 1];
 
-    if (isKingAttacked(nextTurn) !== 0) {
+    score = -qSearch(c, -beta, -alpha, 0);
 
-      unmakeMove(node, move);
-      uncacheA(node);
-
-      continue;
-
-    }
-
-    //}}}
-    numLegalMoves++;
-
-    node.childNode.prevBase = contBase(move);
-
-    score = -qSearch(node.childNode, depth-1, nextTurn, -beta, -alpha);
-
-    //{{{  unmake move
-
-    unmakeMove(node, move);
-    uncacheA(node);
-
-    //}}}
+    if (statsTimeOut !== 0)
+      return 0;
 
     if (score > bestScore) {
 
@@ -5791,7 +4808,7 @@ function qSearch (node, depth, turn, alpha, beta) {
       if (score > alpha) {
 
         if (score >= beta) {
-          ttPut(TT_BETA | node.hashPv, 0, score, 0, node.ply, alpha, beta, rawEv);
+          ttPut(base, TT_BETA | pvFlag, 0, score, 0, ply, rawEv);
           return score;
         }
 
@@ -5803,7 +4820,7 @@ function qSearch (node, depth, turn, alpha, beta) {
     //}}}
   }
 
-  ttPut(TT_ALPHA | node.hashPv, 0, bestScore, 0, node.ply, alpha, beta, rawEv);
+  ttPut(base, TT_ALPHA | pvFlag, 0, bestScore, 0, ply, rawEv);
 
   return bestScore;
 
@@ -5811,55 +4828,63 @@ function qSearch (node, depth, turn, alpha, beta) {
 
 //}}}
 //{{{  perft
+//
+// Counts the positions depth plies from the one at base: the noisy moves
+// generated and made, then the quiet ones, as the search does. With check each
+// position's hash key and eval are also worked out from nothing and compared
+// with what makeMove() kept up to date.
+//
 
-//{{{  perft
+let perftErrors = 0;
 
-function perft (node, depth, turn) {
+function perft (base, depth, check) {
+
+  if (check !== 0) {
+
+    calcKey(base);
+
+    if (keyLo !== pos[base + P_KEY] || keyHi !== pos[base + P_KEY + 1])
+      perftErrors++;
+
+    const e = netEval(base);
+
+    netFresh(base);
+
+    if (netEval(base) !== e)
+      perftErrors++;
+
+  }
 
   if (depth === 0)
     return 1;
 
-  const nextTurn = turn ^ COLOR_MASK;
-  const inCheck  = isKingAttacked(nextTurn);
+  const ply = base >>> POS_BITS;
+  const m0  = ply * MAX_MOVES;
+  const g   = ply * G_SIZE;
 
-  let totalNodes = 0;
-  let move       = 0;
+  genPrep(base, g);
 
-  node.inCheck = inCheck;
+  let n = 0;
 
-  cache(node);
+  for (let kind = NOISY; kind <= QUIET; kind++) {
 
-  genMoves(node, turn);
+    const m1 = genMoves(base, g, m0, kind);
 
-  while ((move = getNextMove(node)) !== 0) {
+    for (let i = m0; i < m1; i++) {
 
-    makeMoveA(node, move);
+      makeMove(base, moves[i]);
 
-    // legal?
-
-    if ((move & MOVE_LEGAL_MASK) === 0 && isKingAttacked(nextTurn) !== 0) {
-
-      unmakeMove(node, move);
-      uncacheA(node);
-
-      continue;
+      if (depth > 1 || check !== 0)
+        n += perft(base + POS_SIZE, depth - 1, check);
+      else
+        n++;
 
     }
-
-    totalNodes += perft(node.childNode, depth-1, nextTurn);
-
-    // unmake move
-
-    unmakeMove(node, move);
-    uncacheA(node);
-
   }
 
-  return totalNodes;
+  return n;
 
 }
-
-//}}}
 
 const PERFTFENS = [
   ['fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR             w KQkq -  0 1', 2, 400,       'cpw-pos1-2'],
@@ -5951,34 +4976,21 @@ const PERFTFENS = [
 ];
 
 //}}}
+//{{{  initNodes, initSearch
 
-//{{{  initSearch
+function initNodes () {
+
+  perftErrors = 0;
+
+}
 
 function initSearch () {
 
-  //{{{  LMR_LOOKUP
-
-  for (let p=0; p < MAX_PLY; p++) {
+  for (let d=0; d < MAX_PLY; d++) {
     for (let m=0; m < MAX_MOVES; m++) {
-      LMR_LOOKUP[(p << 8) + m] = 100 + Math.imul(p, 12) + Math.imul(m, 6);  // in 1/100 plies. stride MAX_MOVES
+      LMR_LOOKUP[(d << 8) + m] = LMR_BASE + Math.imul(d, LMR_DEPTH) + Math.imul(m, LMR_MOVES);  // in 1/100 plies. stride MAX_MOVES
     }
   }
-
-  //}}}
-  //{{{  HMAP
-  //
-  // HMAP numbers each piece on each square 0..767: white pieces first, pawn to king, 64 squares each.
-  //
-
-  for (let i=0; i < 64; i++) {
-    const sq = B88[i];
-    for (let piece=PAWN; piece <= KING; piece++) {
-      HMAP[(piece << 8) + sq]           = (piece - 1) * 64 + i;
-      HMAP[((piece | BLACK) << 8) + sq] = (piece + 5) * 64 + i;
-    }
-  }
-
-  //}}}
 
 }
 
@@ -5993,7 +5005,6 @@ const shellHost = (typeof lozzaShell) != 'undefined';  // standalone binary, see
 const fs = (nodeHost) ? require('fs') : 0;
 
 let silentMode = 0;
-
 //{{{  hostExit
 
 function hostExit () {
@@ -6018,7 +5029,7 @@ function hostExit () {
 
 const BENCHFENS = [
 
-"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkQ - 0 1",
+"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
 "r3k2r/2pb1ppp/2pp1q2/p7/1nP1B3/1P2P3/P2N1PPP/R2QK2R w KQkq a6 0 14",
 "4rrk1/2p1b1p1/p1p3q1/4p3/2P2n1p/1P1NR2P/PB3PP1/3R1QK1 b - - 2 24",
 "r3qbrk/6p1/2b2pPp/p3pP1Q/PpPpP2P/3P1B2/2PB3K/R5R1 w - - 16 42",
@@ -6199,33 +5210,26 @@ function uciExec (commands, canYield) {
           newGame();
         }
 
-        let bd     = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
-        let turn   = 'w';
-        let rights = 'KQkq';
-        let ep     = '-';
+        let fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
         uciGetArr(tokens, 'fen', 'moves');
 
-        let lo = uciArrLo;
-        let hi = uciArrHi;
-
-        if (lo > 0) {
-          if (lo <= hi) bd     = tokens[lo]; lo++;
-          if (lo <= hi) turn   = tokens[lo]; lo++;
-          if (lo <= hi) rights = tokens[lo]; lo++;
-          if (lo <= hi) ep     = tokens[lo]; lo++;
+        if (uciArrLo > 0) {
+          fen = tokens[uciArrLo];
+          for (let i=uciArrLo+1; i <= uciArrHi; i++)
+            fen = fen + ' ' + tokens[i];
         }
 
-        const moves = [];
+        const moveStrs = [];
 
         uciGetArr(tokens, 'moves', 'fen');
 
         if (uciArrLo > 0) {
-          for (var i=uciArrLo; i <= uciArrHi; i++)
-            moves.push(tokens[i]);
+          for (let i=uciArrLo; i <= uciArrHi; i++)
+            moveStrs.push(tokens[i]);
         }
 
-        position(bd, turn, rights, ep, moves);
+        position(fen, moveStrs);
 
         break;
 
@@ -6241,8 +5245,8 @@ function uciExec (commands, canYield) {
           newGame();
         }
 
-        if (bdB[0] !== EDGE) {
-          position('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR','w','KQkq','-',[]);
+        if (pos[P_COUNT] === 0) {
+          position('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', []);
         }
 
         initStats();
@@ -6281,7 +5285,7 @@ function uciExec (commands, canYield) {
           else
             movesToGo = 30;
 
-          if (bdTurn === WHITE) {
+          if (pos[P_TURN] === WHITE) {
             totTime = wTime;
             incTime = wInc;
           }
@@ -6290,7 +5294,7 @@ function uciExec (commands, canYield) {
             incTime = bInc;
           }
 
-          movTime = myround(totTime / movesToGo) + incTime;
+          movTime = Math.round(totTime / movesToGo) + incTime;
           movTime = Math.min(movTime, totTime / 2);  // a big increment must not allot more than the clock
           movTime = movTime * 0.95;
 
@@ -6397,10 +5401,7 @@ function uciExec (commands, canYield) {
 
       case 'uci': {
 
-        if (getWeights() === '')
-          uciSend('id name Lozza', BUILD, '(dev)');
-        else
-          uciSend('id name Lozza', BUILD);
+        uciSend('id name Lozza', BUILD, '(dev)');
         uciSend('id author Colin Jenkins');
         uciSend('option name Hash type spin default', ttDefault, 'min 1 max 1024');
         uciSend('option name MultiPV type spin default 1 min 1 max', MAX_MULTIPV);
@@ -6421,21 +5422,31 @@ function uciExec (commands, canYield) {
 
         const depth1 = uciGetInt(tokens, 'depth', 0);
         const depth2 = uciGetInt(tokens, 'to', depth1);
-        const warm = uciGetInt(tokens, 'warm', 0);
+        const warm   = uciGetInt(tokens, 'warm', 0);
+        const check  = uciGetInt(tokens, 'check', 0);  // 1: test the key and eval kept by makeMove() at every position
 
         for (let w=0; w < warm; w++) {
-          for (let depth=depth1; depth <= depth2; depth++) {
-            const nodes = perft(rootNode, depth, bdTurn);
-          }
+          for (let depth=depth1; depth <= depth2; depth++)
+            perft(0, depth, 0);
         }
 
         for (let depth=depth1; depth <= depth2; depth++) {
-          const start = now();
-          const nodes = perft(rootNode, depth, bdTurn);
+
+          perftErrors = 0;
+
+          const start   = now();
+          const nodes   = perft(0, depth, check);
           const elapsed = now() - start;
-          const nps = nodes / elapsed * 1000 | 0;
-          uciSend('depth', depth, 'nodes', nodes, 'time', elapsed, 'nps', nps);
+          const nps     = nodes / elapsed * 1000 | 0;
+
+          if (check !== 0)
+            uciSend('depth', depth, 'nodes', nodes, 'time', elapsed, 'nps', nps, 'errors', perftErrors);
+          else
+            uciSend('depth', depth, 'nodes', nodes, 'time', elapsed, 'nps', nps);
+
         }
+
+        netFresh(0);
 
         break;
 
@@ -6447,7 +5458,7 @@ function uciExec (commands, canYield) {
       case 'eval':
       case 'e': {
 
-        const e = netEval(rootNode, bdTurn);
+        const e = netEval(0);
 
         uciSend(e);
 
@@ -6461,7 +5472,7 @@ function uciExec (commands, canYield) {
       case 'board':
       case 'b': {
 
-        uciSend(formatFen(bdTurn));
+        uciSend(formatFen(0));
 
         break;
 
@@ -6488,7 +5499,6 @@ function uciExec (commands, canYield) {
 
             newGame();
             uciExec('position fen ' + fen);
-            uciExec('id bench' + i);
             uciExec('go depth ' + depth);
 
           }
@@ -6507,7 +5517,6 @@ function uciExec (commands, canYield) {
 
           newGame();
           uciExec('position fen ' + fen);
-          uciExec('id bench' + i);
           uciExec('go depth ' + depth);
 
           nodes += statsNodes;
@@ -6562,7 +5571,7 @@ function uciExec (commands, canYield) {
           newGame();
           uciExec('position ' + fen);
 
-          const nodes = perft(rootNode, depth, bdTurn);
+          const nodes = perft(0, depth, 0);
 
           tot += nodes;
 
@@ -6625,6 +5634,103 @@ function uciExec (commands, canYield) {
       }
 
       //}}}
+      //{{{  nc
+      //
+      // The keys and the evals kept up to date by makeMove() against ones worked
+      // out from nothing, at every position to the given depth from each bench position.
+      //
+
+      case 'nc': {
+
+        const depth = uciGetInt(tokens, 'depth', 2);
+
+        let tot = 0;  // @i64
+
+        perftErrors = 0;
+
+        for (let i=0; i < BENCHFENS.length; i++) {
+
+          uciExec('position fen ' + BENCHFENS[i]);
+
+          tot += perft(0, depth, 1);
+
+        }
+
+        uciSend('positions', tot, 'errors', perftErrors);
+
+        break;
+
+      }
+
+      //}}}
+      //{{{  st
+      //
+      // see() against seeRef() for every move of every bench position and of
+      // the positions one move on, at thresholds around what the move is worth.
+      //
+
+      case 'st': {
+
+        let tot    = 0;
+        let errors = 0;
+
+        for (let i=0; i < BENCHFENS.length; i++) {
+
+          uciExec('position fen ' + BENCHFENS[i]);
+
+          genPrep(0, 0);
+
+          const n0 = genMoves(0, 0, 0, NOISY | QUIET);
+
+          for (let j=-1; j < n0; j++) {
+
+            let base = 0;
+
+            if (j >= 0) {
+              makeMove(0, moves[j]);
+              base = POS_SIZE;
+              genPrep(base, G_SIZE);
+            }
+
+            const m0 = (j >= 0) ? MAX_MOVES : n0;
+            const m1 = (j >= 0) ? genMoves(base, G_SIZE, m0, NOISY | QUIET) : n0;
+
+            for (let k=(j >= 0) ? m0 : 0; k < m1; k++) {
+
+              const move = moves[k];
+
+              if ((move & (M_CASTLE | M_EP | (7 << M_PROMO))) !== 0)
+                continue;
+
+              const ref = seeRef(base, move);
+
+              for (let d=-2; d <= 2; d++) {
+
+                const threshold = ref + d * 50;
+
+                tot++;
+
+                if (see(base, move, threshold) !== ((ref >= threshold) ? 1 : 0)) {
+                  errors++;
+                  if (errors < 10)
+                    uciSend('see', BENCHFENS[i], (j >= 0) ? formatMove(moves[j]) : '-', formatMove(move), 'ref', ref, 'threshold', threshold);
+                }
+
+              }
+
+            }
+
+          }
+
+        }
+
+        uciSend('tests', tot, 'errors', errors);
+
+        break;
+
+      }
+
+      //}}}
       //{{{  net
 
       case 'net':
@@ -6651,32 +5757,19 @@ function uciExec (commands, canYield) {
       case 'moves':
       case 'm': {
 
-        initNode(rootNode);
+        genPrep(0, 0);
 
-        const nextTurn = bdTurn ^ COLOR_MASK;
+        const n = genMoves(0, 0, 0, NOISY | QUIET);
 
-        rootNode.inCheck = isKingAttacked(nextTurn);
-
-        let move = 0;
-
-        cache(rootNode);
-        genMoves(rootNode, bdTurn);
-
-        while ((move = getNextMove(rootNode)) !== 0) {
-          makeMoveA(rootNode, move);
-          if ((move & MOVE_LEGAL_MASK) !== 0 || isKingAttacked(nextTurn) === 0)
-            uciSend(formatMove(move));
-          unmakeMove(rootNode, move);
-          uncacheA(rootNode);
-        }
-
-        initNode(rootNode);
+        for (let i=0; i < n; i++)
+          uciSend(formatMove(moves[i]));
 
         break;
 
       }
 
       //}}}
+
       //{{{  datagen
 
       case 'datagen': {
@@ -6918,13 +6011,13 @@ const DG_MAX_PLIES    = 500;  // then adjudicate as a draw
 const DG_FLUSH_GAMES  = 10;   // write to disk every n games
 const DG_REPORT_GAMES = 100;  // log progress every n games
 
-const DG_STARTPOS = ['rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR', 'w', 'KQkq', '-'];
+const DG_STARTPOS = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
 
 //{{{  dgBookFen
 //
 // Pick a random line from an EPD book by seeking to a random offset and
 // taking the first complete line after it, so big books are never read
-// into memory. Returns [board, turn, rights, ep] or null.
+// into memory. Returns the first four fields of the FEN or ''.
 //
 
 function dgBookFen (book) {
@@ -6940,53 +6033,23 @@ function dgBookFen (book) {
   for (let i = (off === 0 ? 0 : 1); i < lines.length - 1; i++) {
     const t = lines[i].trim().split(/\s+/);
     if (t.length >= 4)
-      return t.slice(0, 4);
+      return t.slice(0, 4).join(' ');
   }
 
-  return null;
+  return '';
 
 }
 
 //}}}
-//{{{  dgRandomMove
+//{{{  dgPlay
 //
-// A random legal move string for the side to move, or '' if there are none.
+// Play a move on the board the search starts from.
 //
 
-function dgRandomMove () {
+function dgPlay (move) {
 
-  const node     = rootNode;
-  const turn     = bdTurn;
-  const nextTurn = turn ^ COLOR_MASK;
-  const legal    = [];
-
-  let move = 0;
-
-  initNode(node);
-
-  node.inCheck = isKingAttacked(nextTurn);
-
-  cache(node);
-  genMoves(node, turn);
-
-  while ((move = getNextMove(node)) !== 0) {
-
-    makeMoveA(node, move);
-
-    if ((move & MOVE_LEGAL_MASK) !== 0 || isKingAttacked(nextTurn) === 0)
-      legal.push(move);
-
-    unmakeMove(node, move);
-    uncacheA(node);
-
-  }
-
-  initNode(node);
-
-  if (legal.length === 0)
-    return '';
-
-  return formatMove(legal[Math.floor(Math.random() * legal.length)]);
+  playMove(move);
+  netFresh(0);
 
 }
 
@@ -7003,18 +6066,14 @@ function dgPlayGame (cfg, book) {
 
   if (book !== null) {
     const t = dgBookFen(book);
-    if (t !== null)
+    if (t !== '')
       start = t;
   }
 
-  const bd     = start[0];
-  const turn   = start[1];
-  const rights = start[2];
-  const ep     = start[3];
-  const moves  = [];
-
   newGame();
-  position(bd, turn, rights, ep, moves);
+  position(start + ' 0 1', []);
+
+  let ply = 0;
 
   //{{{  random moves
 
@@ -7022,15 +6081,17 @@ function dgPlayGame (cfg, book) {
 
   for (let i=0; i < randPlies; i++) {
 
-    const m = dgRandomMove();
+    genPrep(0, 0);
 
-    if (m === '')
+    const n = genMoves(0, 0, 0, NOISY | QUIET);
+
+    if (n === 0)
       return null;
 
-    moves.push(m);
-    position(bd, turn, rights, ep, moves);
+    dgPlay(moves[Math.floor(Math.random() * n)]);
+    ply++;
 
-    if (isDraw())
+    if (isDraw(0))
       return null;
 
   }
@@ -7047,10 +6108,9 @@ function dgPlayGame (cfg, book) {
 
   while (true) {
 
-    const stm = bdTurn;
-    const ply = moves.length;
+    const stm = pos[P_TURN];
 
-    if (isDraw() || ply >= DG_MAX_PLIES) {
+    if (isDraw(0) || ply >= DG_MAX_PLIES) {
       result = '0.5';
       break;
     }
@@ -7062,7 +6122,9 @@ function dgPlayGame (cfg, book) {
     const move  = statsBestMove || (multiPVNum ? multiPVMove[0]  : 0);
     const score = statsBestMove ?  statsBestScore : (multiPVNum ? multiPVScore[0] : 0);
 
-    const inCheck = isKingAttacked(stm ^ COLOR_MASK) !== 0;
+    genPrep(0, 0);
+
+    const inCheck = ginfo[G_CHECKS] !== 0;
 
     if (move === 0) {
       // no legal moves
@@ -7076,10 +6138,10 @@ function dgPlayGame (cfg, book) {
     const mate   = Math.abs(score) >= MINMATE;
     const dScore = mate ? score : Math.round(score * DG_SCORE_SCALE / NET_SCALE);  // mate scores have no scale
     const wScore = (stm === WHITE) ? dScore : -dScore;
-    const noisy  = (move & (MOVE_NOISY_MASK | MOVE_PROMOTE_MASK)) !== 0;
+    const noisy  = (move & M_NOISY) !== 0;
 
-    if (!inCheck && !noisy && rootNumLegal > 1 && !mate) {  // forced moves stop at depth 1 so their score is poor
-      fens.push(formatFen(stm));
+    if (!inCheck && !noisy && statsRootMoves > 1 && !mate) {  // forced moves stop at depth 1 so their score is poor
+      fens.push(formatFen(0).split(' ').slice(0, 4).join(' ') + ' 0 1');  // as the data always had it
       scores.push(wScore);
     }
 
@@ -7117,8 +6179,8 @@ function dgPlayGame (cfg, book) {
 
     //}}}
 
-    moves.push(formatMove(move));
-    position(bd, turn, rights, ep, moves);
+    dgPlay(move);
+    ply++;
 
   }
 
@@ -7145,7 +6207,7 @@ function datagen (tokens) {
 
   const cfg = {
     games:   uciGetInt(tokens, 'games',   1000),
-    nodes:   uciGetInt(tokens, 'nodes',   5000),
+    nodes:   uciGetInt(tokens, 'nodes',   15000),
     randply: uciGetInt(tokens, 'randply', 8),
     dir:     uciGetStr(tokens, 'dir',     'data'),
     book:    uciGetStr(tokens, 'book',    ''),
@@ -7267,4 +6329,3 @@ function getNetWasm() {
 }
 
 //}}}
-
