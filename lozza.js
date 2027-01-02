@@ -114,36 +114,36 @@ const NOT_H = 0x7F7F7F7F;
 
 const SLIDE_SIZE = 2 * (5248 + 102400);  // bishop and rook attack sets, two words each
 
-const ASP_DELTA = 11;  // the first aspiration window is the last score +/- this, see go()
+const ASP_DELTA = 10;  // the first aspiration window is the last score +/- this, see go()
 
 const RFP_DEPTH  = 8;   // reverse futility pruning to this depth: the node fails high when the eval is
-const RFP_MARGIN = 59;  // this a ply above beta
-const RFP_IMP    = 48;  // (beta less this when the eval is improving)
+const RFP_MARGIN = 49;  // this a ply above beta
+const RFP_IMP    = 39;  // (beta less this when the eval is improving)
 
-const NMP_BASE     = 182;  // null move reduction in 1/64 plies
-const NMP_IMP      = 44;   // ... more when the eval is improving
+const NMP_BASE     = 187;  // null move reduction in 1/64 plies
+const NMP_IMP      = 42;   // ... more when the eval is improving
 const NMP_DEPTH    = 15;   // ... more for each ply of depth
-const NMP_EVAL_DIV = 166;  // and a ply more for each of these the eval is above beta, 3 at most
+const NMP_EVAL_DIV = 160;  // and a ply more for each of these the eval is above beta, 3 at most
 
-const FP_DEPTH  = 6;    // futility pruning to this depth: late quiet moves are left out when the eval is
-const FP_MARGIN = 121;  // this a ply below alpha
+const FP_DEPTH  = 7;    // futility pruning to this depth: late quiet moves are left out when the eval is
+const FP_MARGIN = 112;  // this a ply below alpha
 
 const LMP_DEPTH = 2;  // late move pruning to this depth
 const LMP_MUL   = 3;  // ... after depth times this ranked quiet moves
 
-const LMR_BASE  = 100;  // late move reductions, in 1/100 plies, see initSearch()
-const LMR_DEPTH = 12;   // ... more for each ply of depth
+const LMR_BASE  = 94;  // late move reductions, in 1/100 plies, see initSearch()
+const LMR_DEPTH = 8;   // ... more for each ply of depth
 const LMR_MOVES = 6;    // ... and for each move already searched
 
-const QS_DELTA = 190;  // quiescence leaves out a capture when the eval, what it takes and this do not reach alpha
+const QS_DELTA = 184;  // quiescence leaves out a capture when the eval, what it takes and this do not reach alpha
 
 const HISTORY_MAX       = 16384;  // history stays within +/- this, see historyStep()
-const HISTORY_BONUS_MUL = 28;     // the bonus for a move that cuts is this times depth squared
-const HISTORY_BONUS_MAX = 1731;   // ... up to this
-const HISTORY_LMR_DIV   = 9783;   // a quiet's history changes its reduction by history / this
+const HISTORY_BONUS_MUL = 34;     // the bonus for a move that cuts is this times depth squared
+const HISTORY_BONUS_MAX = 1714;   // ... up to this
+const HISTORY_LMR_DIV   = 10051;  // a quiet's history changes its reduction by history / this
 
 const HISTORY_PRUNE_DEPTH  = 5;     // to this depth, a quiet move is left out when its history is below
-const HISTORY_PRUNE_MARGIN = 3036;  // minus this a ply
+const HISTORY_PRUNE_MARGIN = 3035;  // minus this a ply
 
 const CONT_SIZE = 768;        // 12 pieces x 64 squares: a piece arriving on a square
 const CONT_NONE = CONT_SIZE;  // the row used when there is no previous move (root, after a null move)
@@ -152,24 +152,24 @@ const CORR_SIZE  = 16384;            // entries in each correction table, a powe
 const CORR_MASK  = CORR_SIZE - 1;
 const CORR_GRAIN = 256;              // a correction of 1 is stored as this
 const CORR_MAX   = 32 * CORR_GRAIN;  // limit of a table entry
-const CORR_DIV   = 241;              // the correction is the sum of the entries / this
+const CORR_DIV   = 211;              // the correction is the sum of the entries / this
 
-const CORR_WEIGHT = 16;  // the most weight of one correction history update, in 1/256
+const CORR_WEIGHT = 17;  // the most weight of one correction history update, in 1/256
 
-const SE_DEPTH  = 4;   // singular extensions from this depth
-const SE_MARGIN = 8;   // the singular window is lowered by this a ply, in 1/16
-const SE_DOUBLE = 16;  // extend two plies when the other moves are this far below the lowered window
+const SE_DEPTH  = 5;   // singular extensions from this depth
+const SE_MARGIN = 9;   // the singular window is lowered by this a ply, in 1/16
+const SE_DOUBLE = 14;  // extend two plies when the other moves are this far below the lowered window
 
 const PROBCUT_DEPTH  = 3;    // ProbCut from this depth
-const PROBCUT_MARGIN = 171;  // ... for captures that beat beta by this in a search 4 plies shallower
+const PROBCUT_MARGIN = 185;  // ... for captures that beat beta by this in a search 4 plies shallower
 
 const SEE_PRUNE_DEPTH  = 8;   // up to this depth the search leaves out moves that lose material, see search()
-const SEE_QUIET_MARGIN = 64;  // a quiet move may lose this much for each ply of depth
-const SEE_NOISY_MARGIN = 17;  // a capture this much times depth squared
+const SEE_QUIET_MARGIN = 59;  // a quiet move may lose this much for each ply of depth
+const SEE_NOISY_MARGIN = 18;  // a capture this much times depth squared
 
-const LMR_CUT = 111;  // late move reductions, in 1/100 plies: more at cut nodes
-const LMR_PV  = 47;   // ... less at nodes that are or were on a PV
-const LMR_IMP = 34;   // ... less when the eval is improving
+const LMR_CUT = 121;  // late move reductions, in 1/100 plies: more at cut nodes
+const LMR_PV  = 33;   // ... less at nodes that are or were on a PV
+const LMR_IMP = 32;   // ... less when the eval is improving
 
 const TM_SOFT        = 0.6;   // soft limit as a part of the move's time budget, see go()
 const TM_MAX         = 2.5;   // the most a move may use, in budgets
@@ -1935,7 +1935,7 @@ function genPrep (base, g) {
 
   const ukLo = pos[base + P_PIECE + 10] & usLo;
   const ukHi = pos[base + P_PIECE + 11] & usHi;
-  const ksq  = (ukLo !== 0) ? 31 - Math.clz32(ukLo) : 63 - Math.clz32(ukHi);
+  const ksq  = (ukLo !== 0) ? 31 - Math.clz32(ukLo & -ukLo) : 63 - Math.clz32(ukHi & -ukHi);
   const ks   = ksq << 1;
 
   let xLo = 0;
@@ -1952,11 +1952,11 @@ function genPrep (base, g) {
 
   if (them === WHITE) {
     dLo = ((pLo & NOT_A) << 7) | ((pLo & NOT_H) << 9);
-    dHi = ((pHi & NOT_A) << 7) | ((pLo & NOT_A) >>> 25) | ((pHi & NOT_H) << 9) | ((pLo & NOT_H) >>> 23);
+    dHi = (((pHi & NOT_A) << 7) | ((pLo & NOT_A) >>> 25)) | (((pHi & NOT_H) << 9) | ((pLo & NOT_H) >>> 23));
   }
 
   else {
-    dLo = ((pLo & NOT_H) >>> 7) | ((pHi & NOT_H) << 25) | ((pLo & NOT_A) >>> 9) | ((pHi & NOT_A) << 23);
+    dLo = (((pLo & NOT_H) >>> 7) | ((pHi & NOT_H) << 25)) | (((pLo & NOT_A) >>> 9) | ((pHi & NOT_A) << 23));
     dHi = ((pHi & NOT_H) >>> 7) | ((pHi & NOT_A) >>> 9);
   }
 
@@ -1981,7 +1981,7 @@ function genPrep (base, g) {
 
   xLo = pos[base + P_PIECE + 10] & themLo;
   xHi = pos[base + P_PIECE + 11] & themHi;
-  sq  = (xLo !== 0) ? 31 - Math.clz32(xLo) : 63 - Math.clz32(xHi);
+  sq  = (xLo !== 0) ? 31 - Math.clz32(xLo & -xLo) : 63 - Math.clz32(xHi & -xHi);
 
   dLo |= KING_ATT[sq << 1];
   dHi |= KING_ATT[(sq << 1) + 1];
@@ -2054,7 +2054,7 @@ function genPrep (base, g) {
 
     else {
 
-      const csq = (cLo !== 0) ? 31 - Math.clz32(cLo) : 63 - Math.clz32(cHi);
+      const csq = (cLo !== 0) ? 31 - Math.clz32(cLo & -cLo) : 63 - Math.clz32(cHi & -cHi);
       const i   = ((ksq << 6) | csq) << 1;
 
       tgtLo  = BETWEEN[i]   | cLo;
